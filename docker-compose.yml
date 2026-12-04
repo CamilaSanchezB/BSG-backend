@@ -1,13 +1,18 @@
 # =====================================================================
-# BASALTO · Base de datos de desarrollo local
+# BASALTO · entorno de desarrollo local (PostgreSQL + API)
 #
-#   docker compose up -d        levantar
-#   docker compose logs -f db   ver el arranque / la inicializacion
-#   docker compose down         detener (los datos se conservan)
-#   docker compose down -v      detener y BORRAR los datos
+#   docker compose up -d --build   levantar todo
+#   docker compose logs -f api     ver los logs de la API
+#   docker compose restart api     reiniciar solo la API
+#   docker compose down            detener (los datos se conservan)
+#   docker compose down -v         detener y BORRAR los datos
 #
-# El puerto del host es 5433 porque esta maquina ya tiene un PostgreSQL 18
-# propio ocupando el 5432 (servicio postgresql-x64-18).
+# Requiere un archivo .env en esta carpeta; copiarlo de .env.example.
+#
+# Puertos en el host, los dos solo en loopback:
+#   127.0.0.1:5433  -> PostgreSQL   (5433 porque esta maquina ya tiene un
+#                                    PostgreSQL 18 propio en el 5432)
+#   127.0.0.1:4000  -> API
 #
 # db/schema.sql y db/seed.sql se ejecutan SOLO en la primera creacion del
 # volumen. Para re-aplicarlos despues de editarlos: docker compose down -v
@@ -43,6 +48,79 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
+
+  api:
+    build:
+      context: ./backend
+      # `produccion` para una imagen compilada y sin dependencias de
+      # desarrollo. `desarrollo` recarga al editar src/, que es lo que se
+      # quiere teniendo el codigo al lado.
+      target: desarrollo
+    container_name: bsg-api
+    restart: unless-stopped
+    depends_on:
+      db:
+        # No arranca hasta que PostgreSQL responde: si no, el primer
+        # initDb() falla y el contenedor entra en bucle de reinicio.
+        condition: service_healthy
+    environment:
+      # NODE_ENV=development a proposito. En production, env.ts exige HTTPS
+      # en CORS_ORIGINS y la cookie de refresh pasa a Secure, con lo cual
+      # http://localhost deja de funcionar.
+      NODE_ENV: development
+      PORT: 4000
+      LOG_LEVEL: ${LOG_LEVEL:-debug}
+
+      # El origen es el del NAVEGADOR, no el del contenedor: el panel sigue
+      # siendo http://localhost:3000 aunque la API corra adentro de Docker.
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+
+      # Dentro de la red de compose se llega a PostgreSQL por el nombre del
+      # servicio y su puerto interno, no por el 5433 publicado en el host.
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_NAME: basalto
+      DB_USER: ${POSTGRES_USER:-basalto}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:-basalto_dev}
+      DB_SCHEMA: basalto
+      DB_POOL_MAX: 10
+      # El trafico no sale del host; el TLS a la base se exige en los
+      # entornos reales, no aca.
+      DB_SSL: "false"
+
+      # En local se va directo al contenedor de la base.
+      SSH_TUNNEL_ENABLED: "false"
+
+      # Sin valor por defecto a proposito: compose falla con este mensaje
+      # antes de levantar nada si falta (ISO 27001 A.8.9).
+      JWT_SECRET: ${JWT_SECRET:?falta JWT_SECRET en .env; generarlo con node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"}
+      JWT_ACCESS_TTL: ${JWT_ACCESS_TTL:-15m}
+      JWT_REFRESH_TTL: ${JWT_REFRESH_TTL:-7d}
+      SESSION_IDLE_TIMEOUT_MIN: 30
+
+      RATE_LIMIT_WINDOW_MIN: 15
+      RATE_LIMIT_MAX: 300
+      RATE_LIMIT_AUTH_MAX: 10
+    ports:
+      - "127.0.0.1:4000:4000"
+    volumes:
+      # Solo el codigo, de lectura. Montar ./backend entero taparia el
+      # node_modules de la imagen (que tiene los binarios de Linux) con el
+      # del host (compilado para Windows).
+      - ./backend/src:/app/src:ro
+      - ./backend/tsconfig.json:/app/tsconfig.json:ro
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:4000/api/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
 
 volumes:
   bsg_pgdata:

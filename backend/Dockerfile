@@ -1,0 +1,80 @@
+# =====================================================================
+# BASALTO backend
+#
+# Dos destinos:
+#   desarrollo  -> tsx watch, recarga al editar src/ (es el que usa
+#                  docker-compose.yml para el entorno local)
+#   produccion  -> compilado a dist/, sin dependencias de desarrollo
+#
+# Base Debian slim y no Alpine a proposito: @node-rs/argon2 trae binarios
+# precompilados por plataforma y la variante glibc es la que menos sorpresas
+# da. Con musl hay que confiar en que el lockfile incluya el paquete
+# -linux-x64-musl, y si falta el fallo aparece recien al primer login.
+#
+# ISO 27001 A.8.28 / A.8.9:
+#   * corre como usuario sin privilegios (`node`, uid 1000)
+#   * ningun secreto queda en la imagen: todo entra por variables de entorno
+#   * .dockerignore excluye .env, node_modules, dist y .git
+# =====================================================================
+
+ARG NODE_VERSION=24-slim
+
+# ---------------------------------------------------------------------
+FROM node:${NODE_VERSION} AS base
+
+WORKDIR /app
+
+# Node como PID 1 recibe SIGTERM y server.ts ya hace el apagado ordenado
+# (cierra el pool y el tunel antes de salir), asi que no hace falta un init.
+ENV NODE_ENV=development \
+    PORT=4000
+
+# ---------------------------------------------------------------------
+# Dependencias completas, en su propia capa: solo se reinstalan cuando
+# cambia package-lock.json, no en cada edicion de codigo.
+FROM base AS deps
+
+COPY package.json package-lock.json ./
+RUN npm ci
+
+
+# ---------------------------------------------------------------------
+# Destino de desarrollo
+FROM base AS desarrollo
+
+COPY --from=deps /app/node_modules ./node_modules
+COPY package.json tsconfig.json ./
+COPY src ./src
+
+USER node
+EXPOSE 4000
+
+# Se invoca el binario directo en lugar de `npx`: npx intenta escribir en su
+# cache y el usuario `node` no es dueno de /app.
+CMD ["node_modules/.bin/tsx", "watch", "src/server.ts"]
+
+
+# ---------------------------------------------------------------------
+FROM deps AS build
+
+COPY package.json tsconfig.json ./
+COPY src ./src
+RUN npm run build
+
+
+# ---------------------------------------------------------------------
+# Destino de produccion
+FROM base AS produccion
+
+ENV NODE_ENV=production
+
+COPY package.json package-lock.json ./
+# --omit=dev deja afuera tsx, typescript, vitest y pino-pretty.
+RUN npm ci --omit=dev && npm cache clean --force
+
+COPY --from=build /app/dist ./dist
+
+USER node
+EXPOSE 4000
+
+CMD ["node", "dist/server.js"]
