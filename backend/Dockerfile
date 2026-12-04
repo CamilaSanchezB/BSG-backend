@@ -49,9 +49,21 @@ COPY src ./src
 USER node
 EXPOSE 4000
 
-# Se invoca el binario directo en lugar de `npx`: npx intenta escribir en su
-# cache y el usuario `node` no es dueno de /app.
-CMD ["node_modules/.bin/tsx", "watch", "src/server.ts"]
+# nodemon --legacy-watch en lugar de `tsx watch`.
+#
+# `tsx watch` usa fs.watch, que depende de inotify, y los eventos de inotify
+# NO cruzan un bind mount del sistema de archivos de Windows hacia un
+# contenedor Linux: el archivo cambia y el watcher nunca se entera. tsx no
+# tiene opcion de polling (no usa chokidar), asi que la recarga la hace
+# nodemon en modo --legacy-watch, que sondea en vez de escuchar eventos.
+#
+# Fuera de Docker esto no hace falta: `npm run dev` usa tsx watch directo.
+# `node --import tsx` y no `tsx` a secas: el binario de tsx lanza un proceso
+# hijo, y la senal de reinicio de nodemon se queda en el wrapper. El hijo
+# sobrevive reteniendo el puerto 4000, el proceso nuevo no puede bindear y
+# queda sirviendo codigo viejo. Con --import, tsx es un loader dentro del
+# mismo proceso de node y la senal llega a quien tiene que llegar.
+CMD ["node_modules/.bin/nodemon", "--legacy-watch", "--watch", "src", "--ext", "ts,json", "--exec", "node --import tsx src/server.ts"]
 
 
 # ---------------------------------------------------------------------

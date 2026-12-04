@@ -27,6 +27,23 @@ async function main(): Promise<void> {
     logger.info({ puerto: env.PORT, entorno: env.NODE_ENV }, 'API escuchando');
   });
 
+  /* Sin este manejador, un fallo al abrir el puerto se propaga como
+     uncaughtException y termina en el apagado ordenado, que sale con 0: el
+     proceso parece haber terminado bien cuando en realidad nunca arranco.
+     Un servidor que no puede escuchar tiene que salir con codigo distinto de
+     cero para que el orquestador lo reinicie o avise. */
+  servidor.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code === 'EADDRINUSE') {
+      logger.fatal(
+        { puerto: env.PORT },
+        'el puerto ya esta en uso: hay otro proceso escuchando ahi',
+      );
+    } else {
+      logger.fatal({ err }, 'error del servidor HTTP');
+    }
+    process.exit(1);
+  });
+
   /* Cierra conexiones keep-alive ociosas al apagar: sin esto, el proceso
      espera el timeout completo de cada socket inactivo. */
   servidor.keepAliveTimeout = 65_000;

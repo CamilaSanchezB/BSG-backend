@@ -8,6 +8,7 @@ import { Router } from 'express';
 
 import { authRouter } from './auth.routes.js';
 import { ticketsRouter } from './tickets.routes.js';
+import { partnersRouter } from './partners.routes.js';
 import { dbSaludable } from '../config/db.js';
 
 export const apiRouter = Router();
@@ -26,9 +27,9 @@ apiRouter.get('/health', async (_req, res) => {
 
 apiRouter.use('/auth', authRouter);
 apiRouter.use('/tickets', ticketsRouter);
+apiRouter.use('/partners', partnersRouter);
 
 /* Modulos siguientes, uno por dominio del schema:
-     apiRouter.use('/partners',     partnersRouter);
      apiRouter.use('/productos',    productosRouter);
      apiRouter.use('/comprobantes', comprobantesRouter);
    Cada uno repite la misma estructura: routes -> controller -> service ->

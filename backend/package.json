@@ -14,7 +14,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "audit": "npm audit --audit-level=high"
+    "audit": "npm audit --audit-level=high",
+    "dev:docker": "nodemon --legacy-watch --watch src --ext ts,json --exec \"node --import tsx src/server.ts\""
   },
   "dependencies": {
     "@node-rs/argon2": "^2.0.2",
@@ -39,6 +40,7 @@
     "@types/node": "^22.10.5",
     "@types/pg": "^8.11.10",
     "@types/ssh2": "^1.15.1",
+    "nodemon": "^3.1.9",
     "pino-pretty": "^13.0.0",
     "tsx": "^4.19.2",
     "typescript": "^5.7.3",
