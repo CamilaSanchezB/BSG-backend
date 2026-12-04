@@ -47,6 +47,32 @@ export function firmarRefreshToken(payload: Omit<AccessTokenPayload, 'typ'>): st
   });
 }
 
+/**
+ * Verifica un refresh token y devuelve su payload.
+ *
+ * Mismas defensas que el access token: algoritmo fijado, emisor y audiencia
+ * validados, y chequeo de `typ` para que un access token no sirva como
+ * refresh (ni al reves).
+ */
+export function verificarRefreshToken(token: string): AccessTokenPayload {
+  let payload: AccessTokenPayload;
+  try {
+    payload = jwt.verify(token, env.JWT_SECRET, {
+      algorithms: [ALGORITMO],
+      issuer: EMISOR,
+      audience: AUDIENCIA,
+    }) as AccessTokenPayload;
+  } catch {
+    throw new UnauthorizedError('Sesion expirada');
+  }
+
+  if (payload.typ !== 'refresh') {
+    throw new UnauthorizedError('Sesion expirada');
+  }
+
+  return payload;
+}
+
 function extraerToken(cabecera: string | undefined): string {
   if (!cabecera?.startsWith('Bearer ')) {
     throw new UnauthorizedError('Falta la cabecera Authorization: Bearer <token>');

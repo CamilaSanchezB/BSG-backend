@@ -17,7 +17,10 @@ export interface TicketListado {
   numero: string;
   titulo: string;
   prioridad: string;
+  /** Codigo estable (`nuevo`, `en_progreso`...). Es lo que acepta el filtro. */
   estado: string;
+  /** Texto para mostrar. Nunca usarlo para logica: cambia sin aviso. */
+  estadoDescripcion: string;
   cliente: string;
   fechaCreacion: string;
   fechaCierre: string | null;
@@ -60,6 +63,7 @@ export const ticketsRepository = {
       titulo: string;
       prioridad: string;
       estado: string;
+      estado_descripcion: string;
       cliente: string;
       fecha_creacion: string;
       fecha_cierre: string | null;
@@ -69,7 +73,8 @@ export const ticketsRepository = {
               t.numero::text    AS numero,
               t.titulo,
               t.prioridad::text AS prioridad,
-              e.descripcion     AS estado,
+              e.codigo          AS estado,
+              e.descripcion     AS estado_descripcion,
               p.razon_social    AS cliente,
               t.fecha_creacion,
               t.fecha_cierre
@@ -92,6 +97,7 @@ export const ticketsRepository = {
         titulo: f.titulo,
         prioridad: f.prioridad,
         estado: f.estado,
+        estadoDescripcion: f.estado_descripcion,
         cliente: f.cliente,
         fechaCreacion: f.fecha_creacion,
         fechaCierre: f.fecha_cierre,
@@ -113,6 +119,7 @@ export const ticketsRepository = {
       descripcion: string;
       prioridad: string;
       estado: string;
+      estado_descripcion: string;
       cliente: string;
       id_cliente: string;
       id_agente: string | null;
@@ -124,7 +131,8 @@ export const ticketsRepository = {
               t.titulo,
               t.descripcion,
               t.prioridad::text AS prioridad,
-              e.descripcion     AS estado,
+              e.codigo          AS estado,
+              e.descripcion     AS estado_descripcion,
               p.razon_social    AS cliente,
               t.id_cliente,
               t.id_agente,
@@ -148,6 +156,7 @@ export const ticketsRepository = {
       descripcion: f.descripcion,
       prioridad: f.prioridad,
       estado: f.estado,
+      estadoDescripcion: f.estado_descripcion,
       cliente: f.cliente,
       idCliente: f.id_cliente,
       idAgente: f.id_agente,
