@@ -75,14 +75,22 @@ WHERE r.nombre = 'administrativo'
   AND m.codigo IN ('partners', 'productos', 'precios', 'comprobantes', 'archivos', 'tickets')
 ON CONFLICT (id_rol, id_permiso) DO NOTHING;
 
--- Usuario cliente: solo tickets y adjuntos.
+-- Usuario cliente: escribe en tickets y adjuntos; lee partners.
+--
+-- La lectura de `partners` es necesaria para que el panel use un unico
+-- selector de cliente para los dos tipos de usuario. No expone datos de
+-- terceros: el filtro de alcance del repositorio limita el resultado a los
+-- partners a los que el usuario esta habilitado (ISO 27001 A.8.3).
 INSERT INTO roles_permisos (id_rol, id_permiso, lectura, escritura)
-SELECT r.id_rol, p.id_permiso, true, true
+SELECT r.id_rol,
+       p.id_permiso,
+       true,
+       m.codigo IN ('tickets', 'archivos')
 FROM roles r
 JOIN permisos p ON true
 JOIN modulos  m ON m.id_modulo = p.id_modulo
 WHERE r.nombre = 'usuario_cliente'
-  AND m.codigo IN ('tickets', 'archivos')
+  AND m.codigo IN ('tickets', 'archivos', 'partners')
 ON CONFLICT (id_rol, id_permiso) DO NOTHING;
 
 

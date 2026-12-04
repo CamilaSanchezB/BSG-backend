@@ -209,6 +209,50 @@ Lo mismo (incluido `estado` + `estadoDescripcion`) más `descripcion`,
 
 ---
 
+## Partners
+
+### `GET /partners`
+
+Listado mínimo para poblar el selector de cliente del alta de tickets.
+Requiere permiso `partners:lectura`.
+
+Query params (todos opcionales):
+
+| param | tipo | default | notas |
+|---|---|---|---|
+| `pagina` | entero ≥ 1 | 1 | |
+| `porPagina` | entero 1–100 | 50 | |
+| `busqueda` | texto 1–100 | — | sobre razón social **y** código, sin distinguir mayúsculas |
+| `clasificacion` | `cliente` \| `proveedor` | `cliente` | el default es el caso de uso: un proveedor no va en el selector de un ticket |
+
+```jsonc
+// 200
+{
+  "items": [
+    { "idCliente": "uuid", "nombre": "ACME Prueba S.A.", "codigo": "ACMEP" }
+  ],
+  "paginacion": { "pagina": 1, "porPagina": 50, "total": 1, "totalPaginas": 1 }
+}
+```
+
+**El campo se llama `idCliente`, no `idPartner`**, a propósito: es exactamente
+el valor que espera `POST /tickets` en su campo `idCliente`. Lo que recibís es
+lo que mandás, sin traducir nombres en el medio.
+
+**Mismo endpoint para los dos tipos de usuario**, no hace falta ramificar el
+formulario:
+
+- **Agente**: ve todos los partners activos.
+- **Usuario de cliente**: ve **solo el suyo**. El filtro es el mismo de
+  tickets y vive en el SQL, así que buscar por el nombre de otro cliente
+  devuelve 0 resultados, no un 403.
+
+Solo devuelve partners con `activo = true`. Los comodines de `LIKE` (`%`, `_`)
+que escriba el usuario se neutralizan: buscar `%` da 0 resultados, no la lista
+completa.
+
+---
+
 ## `GET /health`
 
 **200** `{"estado":"ok"}` · **503** `{"estado":"degradado"}` si la base no
@@ -318,8 +362,8 @@ esta máquina.
 
 Para que el frontend no los asuma disponibles:
 
-- Módulos `partners`, `productos`, `precios`, `comprobantes`, `archivos`:
-  los permisos ya existen y se resuelven, pero **las rutas no están**. Solo
-  `auth` y `tickets` responden.
+- Módulos `productos`, `precios`, `comprobantes`, `archivos`: los permisos ya
+  existen y se resuelven, pero **las rutas no están**. Responden `auth`,
+  `tickets` y `partners` (solo el listado).
 - `PATCH /tickets/:id` (cambio de estado, reasignación) y el hilo de
   `detalle_tickets`: no implementados.

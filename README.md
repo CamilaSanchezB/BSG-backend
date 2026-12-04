@@ -11,11 +11,14 @@ El frontend vive en un repo aparte: **`C:\BSG\BSG-frontend`**.
 
 ```
 BSG-backend/
+├── docker-compose.yml            PostgreSQL + API (entorno local completo)
+├── .env.example                  configuración de compose
 ├── db/
 │   ├── schema.sql                schema definitivo · PostgreSQL 15+ · PK uuid
 │   ├── seed.sql                  catálogos (módulos, roles, permisos, estados)
 │   └── docker/                   scripts de inicialización del contenedor
 ├── backend/
+│   ├── Dockerfile                destinos: desarrollo / producción
 │   ├── src/
 │   │   ├── config/               env, pool de PostgreSQL, túnel SSH
 │   │   ├── routes/               ① qué endpoint, qué middlewares
@@ -34,7 +37,7 @@ BSG-backend/
 │   ├── seguridad/
 │   │   └── ISO-27001-controles.md
 │   └── EER-BASALTO-E01.pdf
-└── docker-compose.yml            PostgreSQL de desarrollo (127.0.0.1:5433)
+└── README.md
 ```
 
 ### El patrón route → controller → service → repository
@@ -61,22 +64,58 @@ repositorio se absorbe en el servicio sin tocar nada más.
 
 ## Puesta en marcha
 
-```bash
-# 1. Base de datos (crea el schema y los catálogos en el primer arranque)
-docker compose up -d
+Todo corre en contenedores. No hace falta Node instalado en el host.
 
-# 2. API
-cd backend
+```bash
 cp .env.example .env
-#    generar el secreto:
-#    node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
-npm install
-npm run dev            # http://localhost:4000/api/v1
+# generar el secreto y pegarlo en JWT_SECRET:
+#   node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
+
+docker compose up -d --build
 ```
+
+Eso levanta las dos cosas:
+
+| | dónde | |
+|---|---|---|
+| PostgreSQL | `127.0.0.1:5433` | el schema y los catálogos se crean en el primer arranque |
+| API | `http://localhost:4000/api/v1` | |
+
+```bash
+curl http://localhost:4000/api/v1/health      # {"estado":"ok"}
+docker compose logs -f api                    # logs de la API
+docker compose restart api                    # reiniciar solo la API
+docker compose down                           # detener, conservando datos
+docker compose down -v                        # detener y BORRAR los datos
+```
+
+El contenedor de la API tiene **recarga en caliente**: `backend/src` está
+montado y al editar un archivo el proceso se reinicia solo.
+
+Los dos puertos se publican **solo en loopback**: nada queda expuesto a la red
+local.
+
+### Correr la API fuera de Docker
+
+Sigue funcionando, y es más cómodo para depurar con breakpoints:
+
+```bash
+docker compose stop api   # liberar el puerto 4000
+cd backend
+cp .env.example .env      # este es OTRO .env, el del backend
+npm install
+npm run dev
+```
+
+Hay **dos archivos `.env` y no son el mismo**: el de la raíz configura los
+contenedores y usa `DB_HOST=db` (el nombre del servicio en la red de compose);
+`backend/.env` configura la API cuando corre en el host y apunta a
+`127.0.0.1:5433`.
 
 | script | |
 |---|---|
-| `npm run dev` | desarrollo con recarga |
+| `npm run dev` | desarrollo con recarga (fuera de Docker) |
+| `npm run dev:docker` | lo que corre dentro del contenedor (recarga por sondeo) |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run build` / `start` | compilar y correr |
 | `npm test` | vitest |
