@@ -1,0 +1,35 @@
+/**
+ * Montaje de rutas de la API.
+ *
+ * El prefijo de version (/api/v1) permite romper el contrato en v2 sin dejar
+ * sin servicio a los clientes viejos.
+ */
+import { Router } from 'express';
+
+import { authRouter } from './auth.routes.js';
+import { ticketsRouter } from './tickets.routes.js';
+import { dbSaludable } from '../config/db.js';
+
+export const apiRouter = Router();
+
+/**
+ * Health check.
+ *
+ * Deliberadamente escueto: no revela version, dependencias ni topologia. Un
+ * endpoint de health verboso le regala al atacante el inventario del sistema
+ * (A.8.28). El detalle para monitoreo va por un canal interno autenticado.
+ */
+apiRouter.get('/health', async (_req, res) => {
+  const bd = await dbSaludable();
+  res.status(bd ? 200 : 503).json({ estado: bd ? 'ok' : 'degradado' });
+});
+
+apiRouter.use('/auth', authRouter);
+apiRouter.use('/tickets', ticketsRouter);
+
+/* Modulos siguientes, uno por dominio del schema:
+     apiRouter.use('/partners',     partnersRouter);
+     apiRouter.use('/productos',    productosRouter);
+     apiRouter.use('/comprobantes', comprobantesRouter);
+   Cada uno repite la misma estructura: routes -> controller -> service ->
+   repository, con authenticate + authorize('<modulo>', '<accion>').  */

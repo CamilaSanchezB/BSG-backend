@@ -1,0 +1,69 @@
+/**
+ * Controlador de tickets.
+ *
+ * Responsabilidad unica: traducir HTTP <-> dominio.
+ *   - lee lo ya validado de req
+ *   - llama al servicio
+ *   - elige el codigo de estado
+ *
+ * No valida (eso es del middleware `validate`), no decide permisos (eso es de
+ * `authorize` y del servicio) y no escribe SQL (eso es del repositorio).
+ * Mantener esta frontera es lo que hace que el servicio se pueda testear sin
+ * levantar un servidor.
+ */
+import type { Request, RequestHandler, Response } from 'express';
+
+import { ticketsService } from '../services/tickets.service.js';
+import { UnauthorizedError } from '../utils/errors.js';
+import type {
+  CrearTicketBody,
+  ListarTicketsQuery,
+  TicketIdParams,
+} from '../schemas/tickets.schema.js';
+
+/** El usuario siempre existe aqui porque `authenticate` corre antes. */
+function usuarioDe(req: Request) {
+  if (!req.usuario) throw new UnauthorizedError();
+  return req.usuario;
+}
+
+export const ticketsController = {
+  listar: (async (req, res: Response) => {
+    const q = req.query as unknown as ListarTicketsQuery;
+
+    const resultado = await ticketsService.listar(usuarioDe(req), {
+      pagina: q.pagina,
+      porPagina: q.porPagina,
+      estado: q.estado,
+      idCliente: q.idCliente,
+    });
+
+    res.status(200).json(resultado);
+  }) satisfies RequestHandler as RequestHandler,
+
+  obtener: (async (req, res: Response) => {
+    const { id } = req.params as unknown as TicketIdParams;
+
+    const ticket = await ticketsService.obtener(usuarioDe(req), id);
+
+    res.status(200).json(ticket);
+  }) satisfies RequestHandler as RequestHandler,
+
+  crear: (async (req, res: Response) => {
+    const body = req.body as CrearTicketBody;
+
+    const creado = await ticketsService.crear(
+      usuarioDe(req),
+      {
+        titulo: body.titulo,
+        descripcion: body.descripcion,
+        prioridad: body.prioridad,
+        idCliente: body.idCliente,
+      },
+      { ip: req.ip, requestId: req.requestId },
+    );
+
+    /* 201 + Location: el cliente sabe donde quedo el recurso nuevo. */
+    res.status(201).location(`/api/v1/tickets/${creado.idTicket}`).json(creado);
+  }) satisfies RequestHandler as RequestHandler,
+};

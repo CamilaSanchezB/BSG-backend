@@ -1,0 +1,71 @@
+/** Tipos del dominio de autenticacion y autorizacion. */
+
+/** Modulos de la aplicacion; espeja `basalto.modulos.codigo`. */
+export type Modulo =
+  | 'usuarios'
+  | 'partners'
+  | 'tickets'
+  | 'productos'
+  | 'precios'
+  | 'comprobantes'
+  | 'archivos';
+
+export type Accion = 'lectura' | 'escritura';
+
+/** Permiso efectivo sobre un modulo, resuelto desde roles_permisos. */
+export interface PermisoEfectivo {
+  modulo: Modulo;
+  lectura: boolean;
+  escritura: boolean;
+}
+
+/**
+ * Identidad del usuario en la peticion en curso.
+ *
+ * A.5.15 (control de acceso): se arrastra tambien el alcance del usuario
+ * (de que partners puede ver datos) para que las consultas lo apliquen. Un
+ * usuario de cliente no debe poder leer tickets de otro cliente ni cambiando
+ * el id en la URL.
+ */
+export interface UsuarioAutenticado {
+  idUsuario: string;
+  email: string;
+  nombre: string;
+  roles: string[];
+  permisos: PermisoEfectivo[];
+  /** id_agente si el usuario es un agente interno. */
+  idAgente: string | null;
+  /** Filas de usuarios_clientes del usuario (un usuario puede servir a varios). */
+  vinculosCliente: VinculoCliente[];
+  /** Derivado de vinculosCliente; vacio = usuario interno, sin restriccion. */
+  partnersHabilitados: string[];
+}
+
+/**
+ * Vinculo usuario <-> partner, tal como lo guarda `usuarios_clientes`.
+ *
+ * Se necesitan las DOS puntas: `tickets.id_usuario_cliente` referencia la
+ * fila de usuarios_clientes, y la FK compuesta de la base exige que ese
+ * vinculo corresponda al mismo partner del ticket.
+ */
+export interface VinculoCliente {
+  idUsuarioCliente: string;
+  idCliente: string;
+}
+
+/** Contenido del JWT de acceso. Minimo imprescindible: no es un almacen. */
+export interface AccessTokenPayload {
+  sub: string;
+  email: string;
+  /** Tipo de token, para que un refresh no sirva como access. */
+  typ: 'access' | 'refresh';
+}
+
+/* PENDIENTE (A.8.5): para invalidar los tokens ya emitidos al cambiar la
+   contrasena hace falta un contador de version de credencial en la base:
+
+     ALTER TABLE basalto.usuarios
+       ADD COLUMN credencial_version integer NOT NULL DEFAULT 1;
+
+   Se incluiria en el payload y se compararia en `authenticate`. Hoy la
+   revocacion solo es inmediata via `usuarios.activo`. */

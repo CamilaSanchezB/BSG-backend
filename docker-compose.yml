@@ -1,0 +1,49 @@
+# =====================================================================
+# BASALTO · Base de datos de desarrollo local
+#
+#   docker compose up -d        levantar
+#   docker compose logs -f db   ver el arranque / la inicializacion
+#   docker compose down         detener (los datos se conservan)
+#   docker compose down -v      detener y BORRAR los datos
+#
+# El puerto del host es 5433 porque esta maquina ya tiene un PostgreSQL 18
+# propio ocupando el 5432 (servicio postgresql-x64-18).
+#
+# db/schema.sql y db/seed.sql se ejecutan SOLO en la primera creacion del
+# volumen. Para re-aplicarlos despues de editarlos: docker compose down -v
+# y volver a levantar.
+# =====================================================================
+
+services:
+  db:
+    image: postgres:18-alpine
+    container_name: bsg-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: basalto
+      POSTGRES_USER: ${POSTGRES_USER:-basalto}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-basalto_dev}
+      # Codificacion y collation deterministas, independientes del host.
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
+    ports:
+      # Solo loopback: la base no queda expuesta a la red local.
+      - "127.0.0.1:5433:5432"
+    volumes:
+      # En las imagenes 18+ el mount va en /var/lib/postgresql (no en
+      # /data): la imagen guarda los datos en un subdirectorio por version
+      # mayor. Montar /var/lib/postgresql/data hace fallar el arranque.
+      - bsg_pgdata:/var/lib/postgresql
+      # Scripts de inicializacion, en orden alfabetico.
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./db/seed.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
+      - ./db/docker/03-search-path.sql:/docker-entrypoint-initdb.d/03-search-path.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-basalto} -d basalto"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+volumes:
+  bsg_pgdata:
+    name: bsg_pgdata
