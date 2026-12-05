@@ -4,6 +4,12 @@
 -- Idempotente: se puede correr varias veces.
 -- =====================================================================
 
+-- client_encoding explicito: psql toma el del entorno del contenedor y, si
+-- ahi la locale no es UTF-8, interpreta este archivo UTF-8 como LATIN1 y
+-- guarda los acentos doble-codificados. Puesto aca viaja con el archivo y no
+-- depende de como lo invoquen.
+SET client_encoding = 'UTF8';
+
 SET search_path TO basalto, public;
 
 -- ---------------------------------------------------------------------
@@ -75,37 +81,63 @@ WHERE r.nombre = 'administrativo'
   AND m.codigo IN ('partners', 'productos', 'precios', 'comprobantes', 'archivos', 'tickets')
 ON CONFLICT (id_rol, id_permiso) DO NOTHING;
 
--- Usuario cliente: escribe en tickets y adjuntos; lee partners.
+-- Usuario cliente: solo tickets y adjuntos.
 --
--- La lectura de `partners` es necesaria para que el panel use un unico
--- selector de cliente para los dos tipos de usuario. No expone datos de
--- terceros: el filtro de alcance del repositorio limita el resultado a los
--- partners a los que el usuario esta habilitado (ISO 27001 A.8.3).
+-- Historia de `partners`, por si alguien la busca: se le concedio lectura
+-- para que el panel usara un unico selector de cliente para los dos tipos de
+-- usuario. Resulto innecesario: a un usuario de cliente no se le muestra ese
+-- selector, porque no manda `idCliente` (el backend le pone el suyo). Con el
+-- permiso puesto, el menu le mostraba una seccion "Clientes" con una sola
+-- fila: su propia organizacion.
+--
+-- Se saca por menor privilegio (A.5.15): un usuario de cliente no necesita
+-- enumerar partners. Si en algun momento hace falta una pantalla "mi
+-- organizacion", se vuelve a agregar 'partners' a la lista de abajo y el
+-- alcance por SQL ya garantiza que solo vea el suyo.
 INSERT INTO roles_permisos (id_rol, id_permiso, lectura, escritura)
-SELECT r.id_rol,
-       p.id_permiso,
-       true,
-       m.codigo IN ('tickets', 'archivos')
+SELECT r.id_rol, p.id_permiso, true, true
 FROM roles r
 JOIN permisos p ON true
 JOIN modulos  m ON m.id_modulo = p.id_modulo
 WHERE r.nombre = 'usuario_cliente'
-  AND m.codigo IN ('tickets', 'archivos', 'partners')
+  AND m.codigo IN ('tickets', 'archivos')
 ON CONFLICT (id_rol, id_permiso) DO NOTHING;
+
+-- ON CONFLICT DO NOTHING no borra filas que ya existen, asi que se revoca
+-- explicitamente para que las bases creadas con la version anterior
+-- converjan al mismo estado.
+DELETE FROM roles_permisos rp
+ USING roles r, permisos p, modulos m
+ WHERE rp.id_rol = r.id_rol
+   AND rp.id_permiso = p.id_permiso
+   AND p.id_modulo = m.id_modulo
+   AND r.nombre = 'usuario_cliente'
+   AND m.codigo = 'partners';
 
 
 -- ---------------------------------------------------------------------
 -- Estados de tickets
 -- ---------------------------------------------------------------------
+--
+-- `es_final` decide si al entrar al estado se completa `fecha_cierre`.
+-- `resuelto` NO es final: el ticket esta resuelto pero pendiente de que el
+-- cliente lo confirme, y la maquina de estados admite `resuelto -> cerrado`
+-- y la reapertura `resuelto -> en_progreso`. Marcarlo final cerraria el
+-- ticket antes de que nadie confirme nada, y habria que limpiar la fecha al
+-- reabrir. Finales de verdad son solo `cerrado` y `cancelado`.
 INSERT INTO estados_tickets (codigo, descripcion, orden, es_final) VALUES
   ('nuevo',       'Nuevo',               10, false),
   ('asignado',    'Asignado',            20, false),
   ('en_progreso', 'En progreso',         30, false),
   ('en_espera',   'En espera de cliente',40, false),
-  ('resuelto',    'Resuelto',            50, true),
+  ('resuelto',    'Resuelto',            50, false),
   ('cerrado',     'Cerrado',             60, true),
   ('cancelado',   'Cancelado',           70, true)
 ON CONFLICT (codigo) DO NOTHING;
+
+-- ON CONFLICT DO NOTHING no corrige filas que ya existen, asi que se
+-- reafirma el valor para bases creadas antes de este cambio.
+UPDATE estados_tickets SET es_final = false WHERE codigo = 'resuelto' AND es_final;
 
 
 -- ---------------------------------------------------------------------

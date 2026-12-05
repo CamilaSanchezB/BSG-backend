@@ -15,4 +15,11 @@ export const listarPartnersQuery = z
   })
   .strict();
 
+export const partnerIdParams = z
+  .object({
+    id: z.string().uuid('debe ser un UUID valido'),
+  })
+  .strict();
+
 export type ListarPartnersQuery = z.infer<typeof listarPartnersQuery>;
+export type PartnerIdParams = z.infer<typeof partnerIdParams>;

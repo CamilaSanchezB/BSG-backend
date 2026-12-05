@@ -3,7 +3,7 @@ import type { Request, RequestHandler, Response } from 'express';
 
 import { partnersService } from '../services/partners.service.js';
 import { UnauthorizedError } from '../utils/errors.js';
-import type { ListarPartnersQuery } from '../schemas/partners.schema.js';
+import type { ListarPartnersQuery, PartnerIdParams } from '../schemas/partners.schema.js';
 
 function usuarioDe(req: Request) {
   if (!req.usuario) throw new UnauthorizedError();
@@ -22,5 +22,13 @@ export const partnersController = {
     });
 
     res.status(200).json(resultado);
+  }) satisfies RequestHandler as RequestHandler,
+
+  obtener: (async (req, res: Response) => {
+    const { id } = req.params as unknown as PartnerIdParams;
+
+    const partner = await partnersService.obtener(usuarioDe(req), id);
+
+    res.status(200).json(partner);
   }) satisfies RequestHandler as RequestHandler,
 };

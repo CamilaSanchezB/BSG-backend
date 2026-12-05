@@ -7,6 +7,12 @@
  *
  * Orden de la cadena, siempre el mismo:
  *   authenticate -> authorize -> validate -> controller
+ *
+ * `tickets:escritura` habilita las tres mutaciones y el comentario. La
+ * distincion mas fina (un usuario de cliente puede comentar pero no cambiar
+ * prioridad ni reasignar) la hace el servicio sobre los datos del ticket, no
+ * un permiso aparte: el panel la deduce de `transicionesPosibles` y
+ * `puedeGestionar` que vienen en el detalle.
  */
 import { Router } from 'express';
 
@@ -15,7 +21,10 @@ import { authorize } from '../middlewares/authorize.js';
 import { validate } from '../middlewares/validate.js';
 import { ticketsController } from '../controllers/tickets.controller.js';
 import {
+  actualizarTicketBody,
+  crearDetalleBody,
   crearTicketBody,
+  listarDetallesQuery,
   listarTicketsQuery,
   ticketIdParams,
 } from '../schemas/tickets.schema.js';
@@ -33,6 +42,13 @@ ticketsRouter.get(
   ticketsController.listar,
 );
 
+ticketsRouter.post(
+  '/',
+  authorize('tickets', 'escritura'),
+  validate({ body: crearTicketBody }),
+  ticketsController.crear,
+);
+
 ticketsRouter.get(
   '/:id',
   authorize('tickets', 'lectura'),
@@ -40,9 +56,25 @@ ticketsRouter.get(
   ticketsController.obtener,
 );
 
-ticketsRouter.post(
-  '/',
+ticketsRouter.patch(
+  '/:id',
   authorize('tickets', 'escritura'),
-  validate({ body: crearTicketBody }),
-  ticketsController.crear,
+  validate({ params: ticketIdParams, body: actualizarTicketBody }),
+  ticketsController.actualizar,
+);
+
+// --- Hilo (detalle_tickets) ------------------------------------------------
+
+ticketsRouter.get(
+  '/:id/detalles',
+  authorize('tickets', 'lectura'),
+  validate({ params: ticketIdParams, query: listarDetallesQuery }),
+  ticketsController.listarDetalles,
+);
+
+ticketsRouter.post(
+  '/:id/detalles',
+  authorize('tickets', 'escritura'),
+  validate({ params: ticketIdParams, body: crearDetalleBody }),
+  ticketsController.crearDetalle,
 );

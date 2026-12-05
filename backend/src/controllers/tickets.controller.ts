@@ -16,7 +16,10 @@ import type { Request, RequestHandler, Response } from 'express';
 import { ticketsService } from '../services/tickets.service.js';
 import { UnauthorizedError } from '../utils/errors.js';
 import type {
+  ActualizarTicketBody,
+  CrearDetalleBody,
   CrearTicketBody,
+  ListarDetallesQuery,
   ListarTicketsQuery,
   TicketIdParams,
 } from '../schemas/tickets.schema.js';
@@ -65,5 +68,57 @@ export const ticketsController = {
 
     /* 201 + Location: el cliente sabe donde quedo el recurso nuevo. */
     res.status(201).location(`/api/v1/tickets/${creado.idTicket}`).json(creado);
+  }) satisfies RequestHandler as RequestHandler,
+
+  actualizar: (async (req, res: Response) => {
+    const { id } = req.params as unknown as TicketIdParams;
+    const body = req.body as ActualizarTicketBody;
+
+    /* Se devuelve el detalle completo y no 204: asi el panel pinta el estado
+       nuevo sin un GET intermedio donde mostraria datos viejos. */
+    const ticket = await ticketsService.actualizar(
+      usuarioDe(req),
+      id,
+      {
+        estado: body.estado,
+        prioridad: body.prioridad,
+        idAgente: body.idAgente,
+        fechaActualizacion: body.fechaActualizacion,
+      },
+      { ip: req.ip, requestId: req.requestId },
+    );
+
+    res.status(200).json(ticket);
+  }) satisfies RequestHandler as RequestHandler,
+
+  listarDetalles: (async (req, res: Response) => {
+    const { id } = req.params as unknown as TicketIdParams;
+    const q = req.query as unknown as ListarDetallesQuery;
+
+    const resultado = await ticketsService.listarDetalles(usuarioDe(req), id, {
+      pagina: q.pagina,
+      porPagina: q.porPagina,
+    });
+
+    res.status(200).json(resultado);
+  }) satisfies RequestHandler as RequestHandler,
+
+  crearDetalle: (async (req, res: Response) => {
+    const { id } = req.params as unknown as TicketIdParams;
+    const body = req.body as CrearDetalleBody;
+
+    const creado = await ticketsService.crearDetalle(
+      usuarioDe(req),
+      id,
+      {
+        cuerpo: body.cuerpo,
+        esInterno: body.esInterno,
+        tipo: body.tipo,
+        idCitado: body.idCitado,
+      },
+      { ip: req.ip, requestId: req.requestId },
+    );
+
+    res.status(201).json(creado);
   }) satisfies RequestHandler as RequestHandler,
 };

@@ -5,7 +5,12 @@
  * alta de tickets. Cuando el modulo crezca (alta, edicion, ficha completa),
  * se agrega aqui sin tocar las otras capas.
  */
-import { partnersRepository, type PartnerOpcion } from '../repositories/partners.repository.js';
+import {
+  partnersRepository,
+  type PartnerDetalle,
+  type PartnerOpcion,
+} from '../repositories/partners.repository.js';
+import { NotFoundError } from '../utils/errors.js';
 import type { UsuarioAutenticado } from '../types/auth.js';
 
 export interface ListarPartnersEntrada {
@@ -42,5 +47,21 @@ export const partnersService = {
         totalPaginas: Math.ceil(total / entrada.porPagina),
       },
     };
+  },
+
+  /**
+   * Detalle por id.
+   *
+   * 404 tanto si no existe como si esta fuera del alcance: un 403 le
+   * confirmaria al usuario que ese UUID corresponde a un partner real.
+   * Mismo criterio que en tickets.
+   */
+  async obtener(usuario: UsuarioAutenticado, idPartner: string): Promise<PartnerDetalle> {
+    const partner = await partnersRepository.obtenerPorId(
+      idPartner,
+      usuario.partnersHabilitados,
+    );
+    if (!partner) throw new NotFoundError('Cliente no encontrado');
+    return partner;
   },
 };

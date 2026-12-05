@@ -1,0 +1,446 @@
+/**
+ * Servicio de administracion de usuarios.
+ *
+ * Controles ISO 27001 que viven aqui:
+ *   A.5.17 el alta no acepta contrasenas; la credencial la define el titular
+ *          canjeando un token de un solo uso.
+ *   A.5.18 revision de derechos de acceso: los roles se reemplazan en bloque
+ *          y cada cambio queda auditado con el antes y el despues.
+ *   A.8.2  accesos privilegiados: nadie puede quitarse a si mismo el acceso
+ *          ni desactivarse, para que no se pueda dejar el sistema sin
+ *          administrador por accidente.
+ */
+import { randomBytes, createHash } from 'node:crypto';
+
+import { withTransaction } from '../config/db.js';
+import {
+  usuariosAdminRepository,
+  type RolCatalogo,
+  type UsuarioDetalle,
+  type UsuarioListado,
+} from '../repositories/usuarios.repository.js';
+import { invitacionesRepository } from '../repositories/invitaciones.repository.js';
+import { authService, CENTINELA_SIN_CREDENCIAL } from './auth.service.js';
+import { env } from '../config/env.js';
+import {
+  BadRequestError,
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+  UnauthorizedError,
+} from '../utils/errors.js';
+import { auditar } from '../utils/audit.js';
+import type { UsuarioAutenticado } from '../types/auth.js';
+
+/** El rol que concede administracion de usuarios. */
+const MODULO_USUARIOS = 'usuarios';
+
+export interface Invitacion {
+  /** El token en claro. Se devuelve UNA sola vez y no se guarda. */
+  token: string;
+  fechaExpiracion: string;
+  /** Ruta relativa que el panel compone con su propio origen. */
+  rutaCanje: string;
+}
+
+export interface UsuarioCreado {
+  idUsuario: string;
+  invitacion: Invitacion;
+}
+
+export interface UsuarioDetalleConInvitacion extends UsuarioDetalle {
+  invitacion: { pendiente: boolean; fechaExpiracion: string | null; fechaUso: string | null };
+}
+
+interface Contexto {
+  ip?: string | undefined;
+  requestId: string;
+}
+
+function paginar(pagina: number, porPagina: number, total: number) {
+  return { pagina, porPagina, total, totalPaginas: Math.ceil(total / porPagina) };
+}
+
+/**
+ * Token de invitacion: 32 bytes de aleatoriedad criptografica en base64url.
+ * Se devuelve el token en claro y su SHA-256; solo el hash se guarda.
+ */
+function nuevoToken(): { token: string; tokenHash: string } {
+  const token = randomBytes(32).toString('base64url');
+  const tokenHash = createHash('sha256').update(token).digest('hex');
+  return { token, tokenHash };
+}
+
+function hashDeToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
+}
+
+export const usuariosService = {
+  async listar(entrada: {
+    pagina: number;
+    porPagina: number;
+    busqueda?: string | undefined;
+    activo?: boolean | undefined;
+    esAgente?: boolean | undefined;
+    rol?: string | undefined;
+    idCliente?: string | undefined;
+  }): Promise<{
+    items: UsuarioListado[];
+    paginacion: { pagina: number; porPagina: number; total: number; totalPaginas: number };
+  }> {
+    const { total, items } = await usuariosAdminRepository.listar({
+      busqueda: entrada.busqueda,
+      activo: entrada.activo,
+      esAgente: entrada.esAgente,
+      rol: entrada.rol,
+      idCliente: entrada.idCliente,
+      limite: entrada.porPagina,
+      desplazamiento: (entrada.pagina - 1) * entrada.porPagina,
+    });
+
+    return { items, paginacion: paginar(entrada.pagina, entrada.porPagina, total) };
+  },
+
+  async obtener(idUsuario: string): Promise<UsuarioDetalleConInvitacion> {
+    const usuario = await usuariosAdminRepository.obtenerPorId(idUsuario);
+    if (!usuario) throw new NotFoundError('Usuario no encontrado');
+
+    return { ...usuario, invitacion: await invitacionesRepository.estadoDe(idUsuario) };
+  },
+
+  async catalogoRoles(): Promise<RolCatalogo[]> {
+    return usuariosAdminRepository.catalogoRoles();
+  },
+
+  /**
+   * Alta sin credencial.
+   *
+   * El usuario queda con un centinela en `contrasena_hash` y se emite una
+   * invitacion de un solo uso. El token en claro viaja UNA vez, en esta
+   * respuesta: no se guarda ni se vuelve a mostrar.
+   */
+  async crear(
+    actor: UsuarioAutenticado,
+    entrada: {
+      email: string;
+      nombre: string;
+      roles: string[];
+      esAgente: boolean;
+      idClientes: string[];
+    },
+    contexto: Contexto,
+  ): Promise<UsuarioCreado> {
+    if (await usuariosAdminRepository.emailTomado(entrada.email)) {
+      throw new ConflictError('Ya existe un usuario con ese email');
+    }
+
+    await this.validarClientes(entrada.idClientes);
+
+    const { token, tokenHash } = nuevoToken();
+
+    /* Todo en una transaccion: un usuario creado sin su invitacion seria una
+       cuenta inutilizable que nadie puede activar, y habria que borrarla a
+       mano. */
+    const resultado = await withTransaction(async (cliente) => {
+      const idUsuario = await usuariosAdminRepository.crear(cliente, {
+        email: entrada.email,
+        nombre: entrada.nombre,
+        centinela: CENTINELA_SIN_CREDENCIAL,
+        roles: entrada.roles,
+        esAgente: entrada.esAgente,
+        idClientes: entrada.idClientes,
+      });
+
+      const invitacion = await invitacionesRepository.crear(cliente, {
+        idUsuario,
+        tokenHash,
+        horasValidez: env.INVITACION_HORAS_VALIDEZ,
+        idEmisor: actor.idUsuario,
+      });
+
+      return { idUsuario, fechaExpiracion: invitacion.fechaExpiracion };
+    });
+
+    auditar({
+      accion: 'usuario.creado',
+      idUsuario: actor.idUsuario,
+      entidad: 'usuarios',
+      idEntidad: resultado.idUsuario,
+      resultado: 'exito',
+      ip: contexto.ip,
+      requestId: contexto.requestId,
+      /* El email y los roles si van al log: son el objeto de la auditoria de
+         accesos. El token NO, nunca. */
+      metadatos: {
+        email: entrada.email,
+        roles: entrada.roles,
+        esAgente: entrada.esAgente,
+        clientes: entrada.idClientes.length,
+      },
+    });
+
+    return {
+      idUsuario: resultado.idUsuario,
+      invitacion: {
+        token,
+        fechaExpiracion: resultado.fechaExpiracion,
+        rutaCanje: `/definir-contrasena?token=${encodeURIComponent(token)}`,
+      },
+    };
+  },
+
+  /** Reemite la invitacion, invalidando la anterior. */
+  async reenviarInvitacion(
+    actor: UsuarioAutenticado,
+    idUsuario: string,
+    contexto: Contexto,
+  ): Promise<Invitacion> {
+    const usuario = await usuariosAdminRepository.obtenerPorId(idUsuario);
+    if (!usuario) throw new NotFoundError('Usuario no encontrado');
+
+    const estado = await invitacionesRepository.estadoDe(idUsuario);
+    if (estado.fechaUso !== null) {
+      /* Ya definio su contrasena: reenviar una invitacion seria un camino
+         para tomar una cuenta activa sin conocer su clave. Para eso tiene
+         que haber un restablecimiento de contrasena, que es otra cosa. */
+      throw new ConflictError(
+        'El usuario ya definio su contrasena; esto no sirve para restablecerla',
+      );
+    }
+
+    const { token, tokenHash } = nuevoToken();
+
+    const invitacion = await withTransaction((cliente) =>
+      invitacionesRepository.crear(cliente, {
+        idUsuario,
+        tokenHash,
+        horasValidez: env.INVITACION_HORAS_VALIDEZ,
+        idEmisor: actor.idUsuario,
+      }),
+    );
+
+    auditar({
+      accion: 'password.reseteada',
+      idUsuario: actor.idUsuario,
+      entidad: 'usuarios',
+      idEntidad: idUsuario,
+      resultado: 'exito',
+      ip: contexto.ip,
+      requestId: contexto.requestId,
+      metadatos: { motivo: 'reenvio de invitacion', email: usuario.email },
+    });
+
+    return {
+      token,
+      fechaExpiracion: invitacion.fechaExpiracion,
+      rutaCanje: `/definir-contrasena?token=${encodeURIComponent(token)}`,
+    };
+  },
+
+  /**
+   * Edicion parcial.
+   *
+   * Protecciones contra auto-bloqueo (A.8.2): nadie puede desactivarse a si
+   * mismo ni quitarse su propio acceso a la administracion de usuarios. Sin
+   * esto, un administrador distraido deja el sistema sin nadie que pueda
+   * administrar accesos, y eso solo se arregla con SQL a mano.
+   */
+  async actualizar(
+    actor: UsuarioAutenticado,
+    idUsuario: string,
+    entrada: {
+      nombre?: string | undefined;
+      activo?: boolean | undefined;
+      roles?: string[] | undefined;
+      esAgente?: boolean | undefined;
+      idClientes?: string[] | undefined;
+    },
+    contexto: Contexto,
+  ): Promise<UsuarioDetalleConInvitacion> {
+    const antes = await usuariosAdminRepository.obtenerPorId(idUsuario);
+    if (!antes) throw new NotFoundError('Usuario no encontrado');
+
+    const esSiMismo = idUsuario === actor.idUsuario;
+
+    if (esSiMismo && entrada.activo === false) {
+      throw new ForbiddenError('No podes desactivar tu propio usuario');
+    }
+
+    if (esSiMismo && entrada.roles !== undefined) {
+      const seguiraAdministrando = await this.rolesConcedenUsuarios(entrada.roles);
+      if (!seguiraAdministrando) {
+        throw new ForbiddenError(
+          'No podes quitarte a vos mismo el acceso a la administracion de usuarios',
+        );
+      }
+    }
+
+    if (entrada.idClientes !== undefined) {
+      await this.validarClientes(entrada.idClientes);
+    }
+
+    /* Coherencia: un agente interno no se habilita sobre clientes, y un
+       usuario que no es agente necesita al menos un cliente. Se evalua sobre
+       el estado RESULTANTE, no sobre lo que vino en el cuerpo. */
+    const esAgenteFinal = entrada.esAgente ?? antes.esAgente;
+    const clientesFinal =
+      entrada.idClientes ?? antes.clientes.map((c) => c.idCliente);
+
+    if (esAgenteFinal && clientesFinal.length > 0) {
+      throw new BadRequestError('Un agente interno no se habilita sobre clientes');
+    }
+    if (!esAgenteFinal && clientesFinal.length === 0) {
+      throw new BadRequestError(
+        'Un usuario que no es agente interno tiene que estar habilitado sobre al menos un cliente',
+      );
+    }
+
+    await withTransaction(async (cliente) => {
+      await usuariosAdminRepository.actualizarDatos(cliente, idUsuario, {
+        nombre: entrada.nombre,
+        activo: entrada.activo,
+      });
+      if (entrada.roles !== undefined) {
+        await usuariosAdminRepository.reemplazarRoles(cliente, idUsuario, entrada.roles);
+      }
+      if (entrada.esAgente !== undefined) {
+        await usuariosAdminRepository.reemplazarAgente(cliente, idUsuario, entrada.esAgente);
+      }
+      if (entrada.idClientes !== undefined) {
+        await usuariosAdminRepository.reemplazarClientes(
+          cliente,
+          idUsuario,
+          entrada.idClientes,
+        );
+      }
+    });
+
+    const despues = await this.obtener(idUsuario);
+
+    /* Se auditan los roles ANTES y DESPUES: es la evidencia que pide una
+       revision de derechos de acceso (A.5.18). "Se modifico el usuario X" no
+       sirve; hace falta saber que privilegio cambio. */
+    auditar({
+      accion: entrada.activo === false ? 'usuario.desactivado' : 'registro.modificado',
+      idUsuario: actor.idUsuario,
+      entidad: 'usuarios',
+      idEntidad: idUsuario,
+      resultado: 'exito',
+      ip: contexto.ip,
+      requestId: contexto.requestId,
+      metadatos: {
+        email: antes.email,
+        ...(entrada.roles !== undefined
+          ? { rolesDesde: antes.roles, rolesHacia: despues.roles }
+          : {}),
+        ...(entrada.activo !== undefined
+          ? { activoDesde: antes.activo, activoHacia: despues.activo }
+          : {}),
+        ...(entrada.esAgente !== undefined
+          ? { esAgenteDesde: antes.esAgente, esAgenteHacia: despues.esAgente }
+          : {}),
+      },
+    });
+
+    return despues;
+  },
+
+  // -------------------------------------------------------------------------
+  // Canje de la invitacion (publico: todavia no hay sesion)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Comprueba si un token sirve, para que el panel no le pida al usuario una
+   * contrasena que no va a poder guardar.
+   *
+   * No revela a quien pertenece el token ni su email: solo si es canjeable.
+   */
+  async validarInvitacion(token: string): Promise<{ valida: boolean }> {
+    const invitacion = await invitacionesRepository.buscarVigente(hashDeToken(token));
+    return { valida: invitacion !== null };
+  },
+
+  async canjearInvitacion(
+    token: string,
+    contrasena: string,
+    contexto: Contexto & { userAgent?: string | undefined },
+  ): Promise<void> {
+    const invitacion = await invitacionesRepository.buscarVigente(hashDeToken(token));
+
+    if (!invitacion) {
+      auditar({
+        accion: 'login.fallido',
+        idUsuario: null,
+        resultado: 'fallo',
+        ip: contexto.ip,
+        userAgent: contexto.userAgent,
+        requestId: contexto.requestId,
+        metadatos: { motivo: 'token de invitacion invalido, usado o vencido' },
+      });
+      /* 401 y no 404: no se confirma si el token existio alguna vez. */
+      throw new UnauthorizedError('La invitacion no es valida o ya vencio');
+    }
+
+    const contrasenaHash = await authService.hashearContrasena(contrasena);
+
+    const canjeada = await withTransaction((cliente) =>
+      invitacionesRepository.canjear(cliente, {
+        idInvitacion: invitacion.idInvitacion,
+        idUsuario: invitacion.idUsuario,
+        contrasenaHash,
+      }),
+    );
+
+    if (!canjeada) {
+      /* Dos canjes simultaneos con el mismo token: el UPDATE condicional
+         deja pasar uno solo. */
+      throw new ConflictError('La invitacion ya fue utilizada');
+    }
+
+    auditar({
+      accion: 'password.cambiada',
+      idUsuario: invitacion.idUsuario,
+      resultado: 'exito',
+      ip: contexto.ip,
+      userAgent: contexto.userAgent,
+      requestId: contexto.requestId,
+      metadatos: { motivo: 'canje de invitacion' },
+    });
+  },
+
+  // -------------------------------------------------------------------------
+
+  /** true si alguno de esos roles concede escritura sobre `usuarios`. */
+  async rolesConcedenUsuarios(roles: string[]): Promise<boolean> {
+    const catalogo = await usuariosAdminRepository.catalogoRoles();
+    const existentes = new Set(catalogo.map((r) => r.nombre));
+    for (const r of roles) {
+      if (!existentes.has(r)) {
+        throw new BadRequestError(`El rol "${r}" no existe`);
+      }
+    }
+    /* Se consulta el permiso efectivo en la base en lugar de asumir que
+       "administrador" es el unico rol que administra usuarios: si manana se
+       crea otro rol con ese permiso, esto sigue siendo correcto. */
+    return usuariosAdminRepository.algunRolConcede(roles, MODULO_USUARIOS, 'escritura');
+  },
+
+  async validarClientes(idClientes: string[]): Promise<void> {
+    if (idClientes.length === 0) return;
+    const existentes = await usuariosAdminRepository.clientesExistentes(idClientes);
+    const faltantes = idClientes.filter((id) => !existentes.includes(id));
+    if (faltantes.length > 0) {
+      /* `campos` conserva la forma que ya devuelve el middleware de
+         validacion, para que el panel use un solo parser de errores. No se
+         listan los UUID faltantes: son datos que el cliente ya mando y no
+         aportan nada que no pueda deducir. */
+      throw new BadRequestError('Hay clientes indicados que no existen', [
+        {
+          campo: 'idClientes',
+          codigo: 'invalido',
+          problema: 'hay identificadores que no corresponden a ningun cliente',
+        },
+      ]);
+    }
+  },
+};

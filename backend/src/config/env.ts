@@ -71,6 +71,12 @@ const baseSchema = z.object({
   /* A.5.15: ventana de inactividad antes de cerrar sesion, en minutos. */
   SESSION_IDLE_TIMEOUT_MIN: z.coerce.number().int().positive().default(30),
 
+  /* Vigencia del token de invitacion para definir la contrasena inicial.
+     Corto a proposito: un enlace que da acceso a una cuenta no deberia vivir
+     mas que el tiempo razonable para que alguien lo use (A.5.17). Si vence,
+     el administrador reenvia la invitacion. */
+  INVITACION_HORAS_VALIDEZ: z.coerce.number().int().positive().max(336).default(72),
+
   /* --- Limites de abuso (A.8.6 gestion de capacidad / A.8.20 redes) ----- */
   RATE_LIMIT_WINDOW_MIN: z.coerce.number().int().positive().default(15),
   RATE_LIMIT_MAX: z.coerce.number().int().positive().default(300),

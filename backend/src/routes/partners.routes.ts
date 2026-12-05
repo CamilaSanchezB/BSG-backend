@@ -9,7 +9,7 @@ import { authenticate } from '../middlewares/authenticate.js';
 import { authorize } from '../middlewares/authorize.js';
 import { validate } from '../middlewares/validate.js';
 import { partnersController } from '../controllers/partners.controller.js';
-import { listarPartnersQuery } from '../schemas/partners.schema.js';
+import { listarPartnersQuery, partnerIdParams } from '../schemas/partners.schema.js';
 
 export const partnersRouter = Router();
 
@@ -20,4 +20,11 @@ partnersRouter.get(
   authorize('partners', 'lectura'),
   validate({ query: listarPartnersQuery }),
   partnersController.listar,
+);
+
+partnersRouter.get(
+  '/:id',
+  authorize('partners', 'lectura'),
+  validate({ params: partnerIdParams }),
+  partnersController.obtener,
 );

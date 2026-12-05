@@ -72,8 +72,9 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-debug}
 
       # El origen es el del NAVEGADOR, no el del contenedor: el panel sigue
-      # siendo http://localhost:3000 aunque la API corra adentro de Docker.
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      # siendo el puerto 3000 del host aunque la API corra adentro de Docker.
+      # Van localhost Y 127.0.0.1: para el navegador son origenes distintos.
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
 
       # Dentro de la red de compose se llega a PostgreSQL por el nombre del
       # servicio y su puerto interno, no por el 5433 publicado en el host.

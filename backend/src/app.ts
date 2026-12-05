@@ -22,6 +22,7 @@ import { logger } from './utils/logger.js';
 import { apiRouter } from './routes/index.js';
 import { requestContext } from './middlewares/request-context.js';
 import { errorHandler, notFoundHandler } from './middlewares/error-handler.js';
+import { ForbiddenError } from './utils/errors.js';
 import { limitadorGeneral } from './middlewares/rate-limit.js';
 
 export function crearApp(): Express {
@@ -68,7 +69,11 @@ export function crearApp(): Express {
            permite porque CORS protege al navegador, no al servidor. */
         if (!origen) return cb(null, true);
         if (env.CORS_ORIGINS.includes(origen)) return cb(null, true);
-        cb(new Error('Origen no permitido por CORS'));
+        /* ForbiddenError y no un Error pelado: un origen no permitido es una
+           condicion esperada, no una falla del servidor. Con Error comun el
+           manejador lo clasificaba como error no controlado y devolvia 500,
+           que ademas dispararia alertas por algo rutinario. */
+        cb(new ForbiddenError('Origen no permitido por CORS'));
       },
       credentials: true,
       methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'],

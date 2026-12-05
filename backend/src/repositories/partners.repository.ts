@@ -2,9 +2,8 @@
  * Capa de datos de partners.
  *
  * Mismo criterio que tickets: el filtro de alcance va DENTRO del SQL
- * (ISO 27001 A.8.3). Para un usuario de cliente este listado devuelve solo
- * su propio partner, asi el frontend usa un unico selector para los dos
- * tipos de usuario sin ramificar el formulario.
+ * (ISO 27001 A.8.3). Un usuario habilitado sobre un partner no puede leer
+ * otro ni conociendo su UUID.
  */
 import { query } from '../config/db.js';
 
@@ -15,6 +14,22 @@ export interface PartnerOpcion {
   idCliente: string;
   nombre: string;
   codigo: string;
+}
+
+export interface PartnerDetalle extends PartnerOpcion {
+  clasificacion: string;
+  tipo: string;
+  activo: boolean;
+  potencial: boolean;
+  cuit: string | null;
+  telefono: string | null;
+  mail: string | null;
+  condicionIva: string | null;
+  origen: string | null;
+  /** Contacto principal, si hay uno designado. */
+  contacto: { nombre: string; email: string } | null;
+  fechaAlta: string;
+  fechaBaja: string | null;
 }
 
 export interface FiltroPartners {
@@ -72,6 +87,89 @@ export const partnersRepository = {
         nombre: f.razon_social,
         codigo: f.codigo,
       })),
+    };
+  },
+
+  /**
+   * Detalle por id. Devuelve null tanto si no existe como si esta fuera del
+   * alcance del usuario, para que el servicio responda 404 en los dos casos
+   * y no revele la existencia de un partner ajeno.
+   *
+   * A diferencia del listado, NO filtra por `activo`: el detalle de un
+   * partner dado de baja tiene que poder consultarse (un ticket viejo puede
+   * apuntar a el).
+   */
+  async obtenerPorId(
+    idPartner: string,
+    partnersHabilitados: string[],
+  ): Promise<PartnerDetalle | null> {
+    const alcance = partnersHabilitados.length > 0 ? partnersHabilitados : null;
+
+    const { rows } = await query<{
+      id_partner: string;
+      razon_social: string;
+      codigo: string;
+      clasificacion: string;
+      tipo: string;
+      activo: boolean;
+      potencial: boolean;
+      cuit: string | null;
+      telefono: string | null;
+      mail: string | null;
+      condicion_iva: string | null;
+      origen: string | null;
+      contacto_nombre: string | null;
+      contacto_email: string | null;
+      fecha_alta: Date;
+      fecha_baja: Date | null;
+    }>(
+      `SELECT p.id_partner,
+              p.razon_social,
+              p.codigo,
+              p.clasificacion::text  AS clasificacion,
+              tp.descripcion         AS tipo,
+              p.activo,
+              p.potencial,
+              p.cuit,
+              p.telefono,
+              p.mail,
+              p.condicion_iva::text  AS condicion_iva,
+              p.origen,
+              uc_u.nombre            AS contacto_nombre,
+              uc_u.email             AS contacto_email,
+              p.fecha_alta,
+              p.fecha_baja
+         FROM partners p
+         JOIN tipos_partners tp         ON tp.id_tipo_partner = p.id_tipo_partner
+         LEFT JOIN usuarios_clientes uc ON uc.id_usuario_cliente = p.id_usuario_contacto
+         LEFT JOIN usuarios uc_u        ON uc_u.id_usuario = uc.id_usuario
+        WHERE p.id_partner = $1
+          AND ($2::uuid[] IS NULL OR p.id_partner = ANY($2::uuid[]))`,
+      [idPartner, alcance],
+    );
+
+    const f = rows[0];
+    if (!f) return null;
+
+    return {
+      idCliente: f.id_partner,
+      nombre: f.razon_social,
+      codigo: f.codigo,
+      clasificacion: f.clasificacion,
+      tipo: f.tipo,
+      activo: f.activo,
+      potencial: f.potencial,
+      cuit: f.cuit,
+      telefono: f.telefono,
+      mail: f.mail,
+      condicionIva: f.condicion_iva,
+      origen: f.origen,
+      contacto:
+        f.contacto_nombre && f.contacto_email
+          ? { nombre: f.contacto_nombre, email: f.contacto_email }
+          : null,
+      fechaAlta: f.fecha_alta.toISOString(),
+      fechaBaja: f.fecha_baja?.toISOString() ?? null,
     };
   },
 };

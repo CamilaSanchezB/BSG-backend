@@ -1,0 +1,180 @@
+-- =====================================================================
+-- BASALTO · Datos de prueba (SOLO DESARROLLO LOCAL)
+--
+-- Requiere: db/schema.sql y db/seed.sql aplicados.
+-- Idempotente: se puede correr varias veces.
+--
+-- NO se ejecuta automaticamente en docker-compose, a proposito. Si estuviera
+-- en la cadena de inicializacion, cualquiera que copie ese compose para otro
+-- entorno se llevaria usuarios con una contrasena publicada. Eso es
+-- credenciales por defecto en un entorno real: ISO 27001 A.5.17 y A.8.31
+-- (separacion de entornos).
+--
+-- Aplicar a mano:
+--   docker compose cp db/datos-prueba.sql db:/tmp/dp.sql
+--   docker compose exec -T -e PGCLIENTENCODING=UTF8 db psql -U basalto -d basalto -f /tmp/dp.sql
+--
+-- La contrasena de los tres usuarios es: ClaveDePrueba123
+-- El hash de abajo es argon2id de esa clave. Esta versionado porque es un
+-- dato de prueba de una clave ya publica, no un secreto.
+-- =====================================================================
+
+-- client_encoding explicito: psql toma el del entorno del contenedor y, si
+-- ahi la locale no es UTF-8, interpreta este archivo UTF-8 como LATIN1 y
+-- guarda los acentos doble-codificados. Puesto aca viaja con el archivo y no
+-- depende de como lo invoquen.
+SET client_encoding = 'UTF8';
+
+SET search_path TO basalto, public;
+
+\set hash_prueba '$argon2id$v=19$m=19456,t=2,p=1$sM19BLAX/Sa+p18OhuMj5A$tZAaTLON+GkfFJMdJpA2pJK3dTgCB3oPE5PchPbWQ/M'
+
+-- ---------------------------------------------------------------------
+-- Partners de prueba
+-- ---------------------------------------------------------------------
+INSERT INTO partners (id_tipo_partner, id_lista_precio, codigo, razon_social, clasificacion)
+SELECT t.id_tipo_partner, l.id_lista_precio, 'ACMEP', 'ACME Prueba S.A.', 'cliente'
+  FROM tipos_partners t, listas_precios l
+ WHERE t.codigo = 'empresa' AND l.codigo = 'BASE'
+ON CONFLICT (codigo) DO NOTHING;
+
+INSERT INTO partners (id_tipo_partner, id_lista_precio, codigo, razon_social, clasificacion)
+SELECT t.id_tipo_partner, l.id_lista_precio, 'OTROP', 'OTRO Partner S.R.L.', 'cliente'
+  FROM tipos_partners t, listas_precios l
+ WHERE t.codigo = 'pyme' AND l.codigo = 'BASE'
+ON CONFLICT (codigo) DO NOTHING;
+
+-- Datos de contacto, para que la pantalla de detalle tenga algo que mostrar.
+-- Se actualizan siempre (no es ON CONFLICT DO NOTHING) para que una base
+-- creada antes de este agregado tambien los reciba.
+UPDATE partners SET
+    cuit          = '30711234567',
+    telefono      = '1145678900',
+    mail          = 'contacto@acmeprueba.com',
+    condicion_iva = 'responsable inscripto',
+    origen        = 'referido'
+ WHERE codigo = 'ACMEP';
+
+UPDATE partners SET
+    cuit          = '27355566778',
+    telefono      = '3514445566',
+    mail          = 'admin@otropartner.com',
+    condicion_iva = 'monotributista',
+    origen        = 'web'
+ WHERE codigo = 'OTROP';
+
+-- ---------------------------------------------------------------------
+-- Usuarios
+-- ---------------------------------------------------------------------
+-- ATENCION sobre admin@somosbasalto.com: es el dominio real de la empresa,
+-- no un dominio de prueba. La contrasena de abajo esta publicada en este
+-- archivo, asi que esta cuenta SOLO sirve para el entorno local. Antes de
+-- usarla en cualquier entorno compartido hay que cambiarle la clave.
+INSERT INTO usuarios (email, contrasena_hash, nombre) VALUES
+  ('admin@somosbasalto.com',     :'hash_prueba', 'Administrador'),
+  ('admin.prueba@basalto.com',   :'hash_prueba', 'Admin Prueba'),
+  ('agente.prueba@basalto.com',  :'hash_prueba', 'Agente Prueba'),
+  ('cliente.prueba@acme.com',    :'hash_prueba', 'Cliente Prueba')
+ON CONFLICT DO NOTHING;
+
+-- Roles
+INSERT INTO usuarios_roles (id_usuario, id_rol)
+SELECT u.id_usuario, r.id_rol
+  FROM (VALUES
+          ('admin@somosbasalto.com',    'administrador'),
+          ('admin.prueba@basalto.com',  'administrador'),
+          ('agente.prueba@basalto.com', 'agente'),
+          ('cliente.prueba@acme.com',   'usuario_cliente')
+       ) AS v(email, rol)
+  JOIN usuarios u ON lower(u.email) = lower(v.email)
+  JOIN roles r    ON r.nombre = v.rol
+ON CONFLICT (id_usuario, id_rol) DO NOTHING;
+
+-- El admin tambien es agente interno: si no, no puede gestionar tickets
+-- (prioridad y asignacion exigen ser agente, no solo tener el permiso).
+INSERT INTO agentes (id_usuario)
+SELECT id_usuario FROM usuarios
+ WHERE lower(email) IN ('admin@somosbasalto.com',
+                        'admin.prueba@basalto.com',
+                        'agente.prueba@basalto.com')
+ON CONFLICT (id_usuario) DO NOTHING;
+
+-- El usuario de cliente queda habilitado sobre ACMEP, y solo sobre ese.
+INSERT INTO usuarios_clientes (id_cliente, id_usuario)
+SELECT p.id_partner, u.id_usuario
+  FROM partners p, usuarios u
+ WHERE p.codigo = 'ACMEP' AND lower(u.email) = 'cliente.prueba@acme.com'
+ON CONFLICT (id_cliente, id_usuario) DO NOTHING;
+
+-- ---------------------------------------------------------------------
+-- Un ticket de OTRO partner, para poder verificar el aislamiento: el
+-- usuario de ACMEP no deberia poder verlo ni por UUID.
+-- ---------------------------------------------------------------------
+INSERT INTO tickets (id_cliente, id_estado_ticket, titulo, descripcion)
+SELECT p.id_partner, e.id_estado_ticket,
+       'Ticket de OTRO partner', 'No debe verlo el usuario de ACME'
+  FROM partners p, estados_tickets e
+ WHERE p.codigo = 'OTROP' AND e.codigo = 'nuevo'
+   AND NOT EXISTS (SELECT 1 FROM tickets t WHERE t.titulo = 'Ticket de OTRO partner');
+
+-- ---------------------------------------------------------------------
+-- Un ticket de ACMEP con hilo, para que el panel tenga algo real que
+-- mostrar: un mensaje publico del agente, una NOTA INTERNA y una respuesta
+-- del cliente. La nota interna es el caso importante: sirve para verificar
+-- que el usuario de cliente recibe 2 entradas y el agente 3.
+-- ---------------------------------------------------------------------
+INSERT INTO tickets (id_cliente, id_estado_ticket, id_usuario_cliente,
+                     titulo, descripcion, prioridad)
+SELECT p.id_partner,
+       e.id_estado_ticket,
+       uc.id_usuario_cliente,
+       'No me entra el sistema',
+       'Desde ayer no puedo iniciar sesion. Me dice que las credenciales son invalidas.',
+       'alta'
+  FROM partners p
+  JOIN estados_tickets e  ON e.codigo = 'en_progreso'
+  JOIN usuarios_clientes uc ON uc.id_cliente = p.id_partner
+  JOIN usuarios u         ON u.id_usuario = uc.id_usuario
+ WHERE p.codigo = 'ACMEP'
+   AND lower(u.email) = 'cliente.prueba@acme.com'
+   AND NOT EXISTS (
+         SELECT 1 FROM tickets t WHERE t.titulo = 'No me entra el sistema'
+       );
+
+-- Entradas del hilo. `visibilidad` false = nota interna.
+-- Los desplazamientos de fecha_creacion mantienen el orden de la conversacion
+-- sin depender del orden de insercion.
+INSERT INTO detalle_tickets (id_ticket, id_autor, descripcion, visibilidad,
+                             tipo_detalle, fecha_creacion)
+SELECT t.id_ticket, a.id_usuario, v.texto, v.publico,
+       v.tipo::tipo_detalle_ticket, t.fecha_creacion + v.desplazamiento
+  FROM tickets t
+  JOIN (VALUES
+          ('agente.prueba@basalto.com',
+           'Ya revisamos el acceso, probá de nuevo.',
+           true,  'mensaje',    interval '10 minutes'),
+          ('agente.prueba@basalto.com',
+           'Nota interna: el cliente tiene la licencia vencida. No se lo comuniques todavía, primero lo valida comercial.',
+           false, 'comentario', interval '12 minutes'),
+          ('cliente.prueba@acme.com',
+           'Sigue sin funcionar, me da el mismo error.',
+           true,  'mensaje',    interval '25 minutes')
+       ) AS v(email, texto, publico, tipo, desplazamiento) ON true
+  JOIN usuarios a ON lower(a.email) = lower(v.email)
+ WHERE t.titulo = 'No me entra el sistema'
+   AND NOT EXISTS (
+         SELECT 1 FROM detalle_tickets d
+          WHERE d.id_ticket = t.id_ticket AND d.descripcion = v.texto
+       );
+
+-- ---------------------------------------------------------------------
+SELECT u.email,
+       u.activo,
+       (a.id_agente IS NOT NULL) AS es_agente,
+       string_agg(r.nombre, ', ') AS roles
+  FROM usuarios u
+  LEFT JOIN agentes a         ON a.id_usuario = u.id_usuario
+  LEFT JOIN usuarios_roles ur ON ur.id_usuario = u.id_usuario
+  LEFT JOIN roles r           ON r.id_rol = ur.id_rol
+ GROUP BY u.email, u.activo, a.id_agente
+ ORDER BY u.email;

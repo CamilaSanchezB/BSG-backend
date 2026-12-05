@@ -7,6 +7,8 @@
  * Todas las consultas son parametrizadas ($1, $2...): defensa contra
  * inyeccion SQL (ISO 27001 A.8.28).
  */
+import type { PoolClient } from 'pg';
+
 import { query } from '../config/db.js';
 import type { Modulo, PermisoEfectivo, VinculoCliente } from '../types/auth.js';
 
@@ -156,5 +158,385 @@ export const usuariosRepository = {
       vinculosCliente: vinculos,
       partnersHabilitados: vinculos.map((v) => v.idCliente),
     };
+  },
+};
+
+// ---------------------------------------------------------------------------
+// Administracion de usuarios
+// ---------------------------------------------------------------------------
+
+export interface UsuarioListado {
+  idUsuario: string;
+  email: string;
+  nombre: string;
+  activo: boolean;
+  esAgente: boolean;
+  roles: string[];
+  /** Partners habilitados, para usuarios de cliente. */
+  clientes: { idCliente: string; nombre: string }[];
+  fechaCreacion: string;
+}
+
+export interface UsuarioDetalle extends UsuarioListado {
+  /** Permisos efectivos resueltos desde los roles, como en /auth/yo. */
+  permisos: PermisoEfectivo[];
+  fechaActualizacion: string;
+}
+
+export interface FiltroUsuarios {
+  busqueda?: string | undefined;
+  activo?: boolean | undefined;
+  esAgente?: boolean | undefined;
+  rol?: string | undefined;
+  idCliente?: string | undefined;
+  limite: number;
+  desplazamiento: number;
+}
+
+export interface RolCatalogo {
+  idRol: string;
+  nombre: string;
+  descripcion: string | null;
+}
+
+/** Neutraliza los comodines de LIKE del texto que escribe el usuario. */
+function escaparLike(texto: string): string {
+  return texto.replace(/([\\%_])/g, '\\$1');
+}
+
+/* Columnas comunes del listado y del detalle. */
+const SELECT_USUARIO = `
+              u.id_usuario,
+              u.email,
+              u.nombre,
+              u.activo,
+              (ag.id_agente IS NOT NULL) AS es_agente,
+              u.fecha_creacion,
+              coalesce(
+                (SELECT array_agg(r.nombre ORDER BY r.nombre)
+                   FROM usuarios_roles ur
+                   JOIN roles r ON r.id_rol = ur.id_rol
+                  WHERE ur.id_usuario = u.id_usuario),
+                ARRAY[]::text[]
+              ) AS roles,
+              coalesce(
+                (SELECT jsonb_agg(
+                          jsonb_build_object('idCliente', p.id_partner,
+                                             'nombre',    p.razon_social)
+                          ORDER BY p.razon_social)
+                   FROM usuarios_clientes uc
+                   JOIN partners p ON p.id_partner = uc.id_cliente
+                  WHERE uc.id_usuario = u.id_usuario AND uc.activo),
+                '[]'::jsonb
+              ) AS clientes`;
+
+interface FilaUsuario {
+  id_usuario: string;
+  email: string;
+  nombre: string;
+  activo: boolean;
+  es_agente: boolean;
+  roles: string[];
+  clientes: { idCliente: string; nombre: string }[];
+  fecha_creacion: Date;
+}
+
+function mapearUsuario(f: FilaUsuario): UsuarioListado {
+  return {
+    idUsuario: f.id_usuario,
+    email: f.email,
+    nombre: f.nombre,
+    activo: f.activo,
+    esAgente: f.es_agente,
+    roles: f.roles,
+    clientes: f.clientes,
+    fechaCreacion: f.fecha_creacion.toISOString(),
+  };
+}
+
+export const usuariosAdminRepository = {
+  async listar(
+    filtro: FiltroUsuarios,
+  ): Promise<{ total: number; items: UsuarioListado[] }> {
+    const patron = filtro.busqueda ? `%${escaparLike(filtro.busqueda)}%` : null;
+
+    const { rows } = await query<FilaUsuario & { total: string }>(
+      `SELECT count(*) OVER () AS total,${SELECT_USUARIO}
+         FROM usuarios u
+         LEFT JOIN agentes ag ON ag.id_usuario = u.id_usuario AND ag.activo
+        WHERE ($1::text IS NULL
+               OR u.nombre ILIKE $1 ESCAPE '\\'
+               OR u.email  ILIKE $1 ESCAPE '\\')
+          AND ($2::boolean IS NULL OR u.activo = $2)
+          AND ($3::boolean IS NULL OR (ag.id_agente IS NOT NULL) = $3)
+          AND ($4::text IS NULL OR EXISTS (
+                SELECT 1 FROM usuarios_roles ur
+                  JOIN roles r ON r.id_rol = ur.id_rol
+                 WHERE ur.id_usuario = u.id_usuario AND r.nombre = $4))
+          AND ($5::uuid IS NULL OR EXISTS (
+                SELECT 1 FROM usuarios_clientes uc
+                 WHERE uc.id_usuario = u.id_usuario AND uc.id_cliente = $5))
+        ORDER BY u.nombre
+        LIMIT $6 OFFSET $7`,
+      [
+        patron,
+        filtro.activo ?? null,
+        filtro.esAgente ?? null,
+        filtro.rol ?? null,
+        filtro.idCliente ?? null,
+        filtro.limite,
+        filtro.desplazamiento,
+      ],
+    );
+
+    return {
+      total: rows[0] ? Number(rows[0].total) : 0,
+      items: rows.map(mapearUsuario),
+    };
+  },
+
+  async obtenerPorId(idUsuario: string): Promise<UsuarioDetalle | null> {
+    const { rows } = await query<
+      FilaUsuario & {
+        fecha_actualizacion: Date;
+        permisos: PermisoEfectivo[] | null;
+      }
+    >(
+      `SELECT ${SELECT_USUARIO},
+              u.fecha_actualizacion,
+              (SELECT jsonb_agg(
+                        jsonb_build_object('modulo',    x.modulo,
+                                           'lectura',   x.lectura,
+                                           'escritura', x.escritura)
+                        ORDER BY x.modulo)
+                 FROM (
+                   SELECT m.codigo AS modulo,
+                          bool_or(rp.lectura)   AS lectura,
+                          bool_or(rp.escritura) AS escritura
+                     FROM usuarios_roles ur
+                     JOIN roles_permisos rp ON rp.id_rol = ur.id_rol
+                     JOIN permisos p        ON p.id_permiso = rp.id_permiso
+                     JOIN modulos m         ON m.id_modulo = p.id_modulo
+                    WHERE ur.id_usuario = u.id_usuario AND m.activo
+                    GROUP BY m.codigo
+                 ) x) AS permisos
+         FROM usuarios u
+         LEFT JOIN agentes ag ON ag.id_usuario = u.id_usuario AND ag.activo
+        WHERE u.id_usuario = $1`,
+      [idUsuario],
+    );
+
+    const f = rows[0];
+    if (!f) return null;
+
+    return {
+      ...mapearUsuario(f),
+      permisos: f.permisos ?? [],
+      fechaActualizacion: f.fecha_actualizacion.toISOString(),
+    };
+  },
+
+  /** true si el email ya existe (comparacion case-insensitive). */
+  async emailTomado(email: string, excepto?: string): Promise<boolean> {
+    const { rowCount } = await query(
+      `SELECT 1 FROM usuarios
+        WHERE lower(email) = lower($1)
+          AND ($2::uuid IS NULL OR id_usuario <> $2)`,
+      [email, excepto ?? null],
+    );
+    return (rowCount ?? 0) > 0;
+  },
+
+  /**
+   * Alta sin credencial usable.
+   *
+   * `contrasena_hash` recibe un centinela que ningun verificador de Argon2
+   * puede igualar. No es el hash de una clave conocida: no existe ninguna
+   * entrada que lo satisfaga, asi que la cuenta no se puede usar hasta que su
+   * titular canjee la invitacion (A.5.17).
+   */
+  async crear(
+    cliente: PoolClient,
+    datos: {
+      email: string;
+      nombre: string;
+      centinela: string;
+      roles: string[];
+      esAgente: boolean;
+      idClientes: string[];
+    },
+  ): Promise<string> {
+    const { rows } = await cliente.query<{ id_usuario: string }>(
+      `INSERT INTO usuarios (email, contrasena_hash, nombre)
+       VALUES ($1, $2, $3)
+       RETURNING id_usuario`,
+      [datos.email, datos.centinela, datos.nombre],
+    );
+
+    const fila = rows[0];
+    if (!fila) throw new Error('INSERT de usuario no devolvio fila');
+    const idUsuario = fila.id_usuario;
+
+    await this.reemplazarRoles(cliente, idUsuario, datos.roles);
+    await this.reemplazarAgente(cliente, idUsuario, datos.esAgente);
+    await this.reemplazarClientes(cliente, idUsuario, datos.idClientes);
+
+    return idUsuario;
+  },
+
+  async actualizarDatos(
+    cliente: PoolClient,
+    idUsuario: string,
+    cambios: { nombre?: string | undefined; activo?: boolean | undefined },
+  ): Promise<void> {
+    if (cambios.nombre === undefined && cambios.activo === undefined) return;
+
+    await cliente.query(
+      `UPDATE usuarios
+          SET nombre = coalesce($2, nombre),
+              activo = coalesce($3, activo)
+        WHERE id_usuario = $1`,
+      [idUsuario, cambios.nombre ?? null, cambios.activo ?? null],
+    );
+  },
+
+  /** Reemplaza el conjunto de roles por el indicado. */
+  async reemplazarRoles(
+    cliente: PoolClient,
+    idUsuario: string,
+    roles: string[],
+  ): Promise<void> {
+    await cliente.query(
+      `DELETE FROM usuarios_roles
+        WHERE id_usuario = $1
+          AND id_rol NOT IN (SELECT id_rol FROM roles WHERE nombre = ANY($2::text[]))`,
+      [idUsuario, roles],
+    );
+
+    const { rowCount } = await cliente.query(
+      `INSERT INTO usuarios_roles (id_usuario, id_rol)
+       SELECT $1, r.id_rol FROM roles r WHERE r.nombre = ANY($2::text[])
+       ON CONFLICT (id_usuario, id_rol) DO NOTHING`,
+      [idUsuario, roles],
+    );
+
+    /* Si no se inserto ni existia ninguno, algun nombre de rol no existe en
+       la tabla. El esquema de entrada ya lo valida, asi que esto es una red
+       de seguridad contra un catalogo de roles cambiado por abajo. */
+    if ((rowCount ?? 0) === 0) {
+      const { rowCount: tiene } = await cliente.query(
+        `SELECT 1 FROM usuarios_roles WHERE id_usuario = $1`,
+        [idUsuario],
+      );
+      if ((tiene ?? 0) === 0) {
+        throw new Error('ninguno de los roles indicados existe en el catalogo');
+      }
+    }
+  },
+
+  async reemplazarAgente(
+    cliente: PoolClient,
+    idUsuario: string,
+    esAgente: boolean,
+  ): Promise<void> {
+    if (esAgente) {
+      /* Si la fila existe pero estaba desactivada, se reactiva: borrarla y
+         recrearla cambiaria el id_agente y dejaria tickets apuntando a un
+         agente que ya no existe. */
+      await cliente.query(
+        `INSERT INTO agentes (id_usuario) VALUES ($1)
+         ON CONFLICT (id_usuario) DO UPDATE SET activo = true`,
+        [idUsuario],
+      );
+    } else {
+      /* Se desactiva, no se borra: los tickets historicos tienen que seguir
+         mostrando quien los atendio. */
+      await cliente.query(
+        `UPDATE agentes SET activo = false WHERE id_usuario = $1`,
+        [idUsuario],
+      );
+    }
+  },
+
+  async reemplazarClientes(
+    cliente: PoolClient,
+    idUsuario: string,
+    idClientes: string[],
+  ): Promise<void> {
+    /* Se desactivan los vinculos que ya no estan en lugar de borrarlos: un
+       ticket puede referenciar la fila de usuarios_clientes como solicitante
+       y la FK lo impediria. */
+    await cliente.query(
+      `UPDATE usuarios_clientes
+          SET activo = false
+        WHERE id_usuario = $1
+          AND NOT (id_cliente = ANY($2::uuid[]))`,
+      [idUsuario, idClientes],
+    );
+
+    if (idClientes.length > 0) {
+      await cliente.query(
+        `INSERT INTO usuarios_clientes (id_usuario, id_cliente)
+         SELECT $1, c FROM unnest($2::uuid[]) AS c
+         ON CONFLICT (id_cliente, id_usuario) DO UPDATE SET activo = true`,
+        [idUsuario, idClientes],
+      );
+    }
+  },
+
+  /** Catalogo de roles asignables. */
+  async catalogoRoles(): Promise<RolCatalogo[]> {
+    const { rows } = await query<{
+      id_rol: string;
+      nombre: string;
+      descripcion: string | null;
+    }>(`SELECT id_rol, nombre, descripcion FROM roles ORDER BY nombre`);
+
+    return rows.map((f) => ({
+      idRol: f.id_rol,
+      nombre: f.nombre,
+      descripcion: f.descripcion,
+    }));
+  },
+
+  /**
+   * true si alguno de esos roles concede ese permiso sobre ese modulo.
+   *
+   * Se consulta la base en lugar de asumir que "administrador" es el unico
+   * rol que administra usuarios: si manana se crea otro rol con ese permiso,
+   * esta comprobacion sigue siendo correcta sin tocar codigo.
+   */
+  async algunRolConcede(
+    roles: string[],
+    modulo: string,
+    accion: 'lectura' | 'escritura',
+  ): Promise<boolean> {
+    if (roles.length === 0) return false;
+
+    const columna = accion === 'lectura' ? 'rp.lectura' : 'rp.escritura';
+
+    const { rowCount } = await query(
+      `SELECT 1
+         FROM roles r
+         JOIN roles_permisos rp ON rp.id_rol = r.id_rol
+         JOIN permisos p        ON p.id_permiso = rp.id_permiso
+         JOIN modulos m         ON m.id_modulo = p.id_modulo
+        WHERE r.nombre = ANY($1::text[])
+          AND m.codigo = $2
+          AND ${columna}
+        LIMIT 1`,
+      [roles, modulo],
+    );
+    return (rowCount ?? 0) > 0;
+  },
+
+  /** Partners que existen, para validar `idClientes` antes de vincular. */
+  async clientesExistentes(idClientes: string[]): Promise<string[]> {
+    if (idClientes.length === 0) return [];
+    const { rows } = await query<{ id_partner: string }>(
+      `SELECT id_partner FROM partners WHERE id_partner = ANY($1::uuid[])`,
+      [idClientes],
+    );
+    return rows.map((f) => f.id_partner);
   },
 };

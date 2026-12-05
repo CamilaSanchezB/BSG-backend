@@ -33,6 +33,16 @@ const ARGON2_OPCIONES = {
 const HASH_SENUELO =
   '$argon2id$v=19$m=19456,t=2,p=1$c2VuaG90ZWxvc2VuaHVlbG8$0Vn1Qm1aGQ1dH8nF8xqk2eQ1pP6Jk0nB3cW5rZ8tY9A';
 
+/**
+ * Centinela que ocupa `contrasena_hash` mientras el usuario no canjeo su
+ * invitacion.
+ *
+ * No es el hash de ninguna clave: es un valor que Argon2 no puede ni parsear,
+ * asi que no existe ninguna entrada que lo satisfaga. El usuario no puede
+ * entrar hasta definir su propia contrasena (ISO 27001 A.5.17).
+ */
+export const CENTINELA_SIN_CREDENCIAL = '!sin-credencial';
+
 export interface ResultadoLogin {
   usuario: UsuarioAutenticado;
 }
@@ -72,7 +82,16 @@ export const authService = {
       throw credencialInvalida;
     }
 
-    const coincide = await verify(usuario.contrasenaHash, contrasena).catch(() => false);
+    /* Cuenta sin credencial (invitacion pendiente). Se gasta el mismo tiempo
+       contra el senuelo y se responde el 401 indistinguible de siempre: que
+       la cuenta exista pero este sin activar no deberia poder deducirse. */
+    const sinCredencial = usuario.contrasenaHash === CENTINELA_SIN_CREDENCIAL;
+
+    const coincide = sinCredencial
+      ? await verify(HASH_SENUELO, contrasena)
+          .then(() => false)
+          .catch(() => false)
+      : await verify(usuario.contrasenaHash, contrasena).catch(() => false);
 
     if (!coincide || !usuario.activo) {
       auditar({
@@ -82,7 +101,13 @@ export const authService = {
         ip: contexto.ip,
         userAgent: contexto.userAgent,
         requestId: contexto.requestId,
-        metadatos: { motivo: coincide ? 'usuario desactivado' : 'contrasena incorrecta' },
+        metadatos: {
+          motivo: sinCredencial
+            ? 'invitacion pendiente de canje'
+            : coincide
+              ? 'usuario desactivado'
+              : 'contrasena incorrecta',
+        },
       });
       throw credencialInvalida;
     }

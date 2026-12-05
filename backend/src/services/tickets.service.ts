@@ -3,12 +3,47 @@
  * de registro. No toca `req`/`res` (eso es del controlador) ni escribe SQL
  * (eso es del repositorio), asi que se puede testear sin HTTP ni base.
  */
-import { ticketsRepository, type TicketDetalle, type TicketListado } from '../repositories/tickets.repository.js';
-import { BadRequestError, ForbiddenError, NotFoundError } from '../utils/errors.js';
+import {
+  ticketsRepository,
+  type DetalleTicket,
+  type TicketDetalle,
+  type TicketListado,
+} from '../repositories/tickets.repository.js';
+import {
+  BadRequestError,
+  ConflictError,
+  ForbiddenError,
+  NotFoundError,
+} from '../utils/errors.js';
 import { auditar } from '../utils/audit.js';
 import type { UsuarioAutenticado } from '../types/auth.js';
+import {
+  esEstadoConocido,
+  esTransicionValida,
+  transicionesPosibles,
+  type EstadoTicket,
+} from './estados-ticket.js';
 
 const ESTADO_INICIAL = 'nuevo';
+
+export interface TransicionDisponible {
+  estado: EstadoTicket;
+  descripcion: string;
+}
+
+/** Detalle enriquecido con lo que el panel necesita para pintar acciones. */
+export interface TicketDetalleConAcciones extends TicketDetalle {
+  /**
+   * Estados a los que ESTE usuario puede mover ESTE ticket.
+   *
+   * Se devuelve para que el panel no reimplemente la maquina de estados: si
+   * las reglas cambian, la UI se adapta sin tocar codigo. Lista vacia = no
+   * hay acciones de estado disponibles.
+   */
+  transicionesPosibles: TransicionDisponible[];
+  /** Si el usuario puede cambiar prioridad y asignacion (solo agentes). */
+  puedeGestionar: boolean;
+}
 
 export interface ListarTicketsEntrada {
   pagina: number;
@@ -30,6 +65,24 @@ export interface CrearTicketEntrada {
   idCliente?: string | undefined;
 }
 
+export interface ActualizarTicketEntrada {
+  estado?: EstadoTicket | undefined;
+  prioridad?: 'baja' | 'media' | 'alta' | 'critica' | undefined;
+  idAgente?: string | null | undefined;
+  fechaActualizacion?: string | undefined;
+}
+
+export interface CrearDetalleEntrada {
+  cuerpo: string;
+  esInterno: boolean;
+  tipo: 'mensaje' | 'comentario' | 'resolucion';
+  idCitado?: string | undefined;
+}
+
+function paginar(pagina: number, porPagina: number, total: number) {
+  return { pagina, porPagina, total, totalPaginas: Math.ceil(total / porPagina) };
+}
+
 export const ticketsService = {
   async listar(
     usuario: UsuarioAutenticado,
@@ -43,25 +96,50 @@ export const ticketsService = {
       desplazamiento: (entrada.pagina - 1) * entrada.porPagina,
     });
 
-    return {
-      items,
-      paginacion: {
-        pagina: entrada.pagina,
-        porPagina: entrada.porPagina,
-        total,
-        totalPaginas: Math.ceil(total / entrada.porPagina),
-      },
-    };
+    return { items, paginacion: paginar(entrada.pagina, entrada.porPagina, total) };
   },
 
-  async obtener(usuario: UsuarioAutenticado, idTicket: string): Promise<TicketDetalle> {
+  async obtener(
+    usuario: UsuarioAutenticado,
+    idTicket: string,
+  ): Promise<TicketDetalleConAcciones> {
     const ticket = await ticketsRepository.obtenerPorId(idTicket, usuario.partnersHabilitados);
 
     /* 404 y no 403 cuando el ticket existe pero esta fuera del alcance: un
        403 confirmaria que ese UUID existe, lo que ya es informacion. */
     if (!ticket) throw new NotFoundError('Ticket no encontrado');
 
-    return ticket;
+    const esAgente = usuario.idAgente !== null;
+    return {
+      ...ticket,
+      transicionesPosibles: await this.transicionesDe(ticket.estado, esAgente),
+      puedeGestionar: esAgente,
+    };
+  },
+
+  /** Traduce codigos de transicion a `{ estado, descripcion }` del catalogo. */
+  async transicionesDe(
+    estadoActual: string,
+    esAgente: boolean,
+  ): Promise<TransicionDisponible[]> {
+    if (!esEstadoConocido(estadoActual)) {
+      /* El ticket esta en un estado que la maquina no conoce: no se ofrecen
+         acciones en lugar de adivinar. Pasa si alguien agrega un estado al
+         catalogo sin agregarlo a estados-ticket.ts. */
+      return [];
+    }
+
+    const codigos = transicionesPosibles(estadoActual, esAgente);
+    if (codigos.length === 0) return [];
+
+    const catalogo = await ticketsRepository.catalogoEstados();
+    const porCodigo = new Map(catalogo.map((e) => [e.codigo, e]));
+
+    return codigos.flatMap((codigo) => {
+      const entrada = porCodigo.get(codigo);
+      /* Si el estado destino esta inactivo en el catalogo, no se ofrece. */
+      return entrada ? [{ estado: codigo, descripcion: entrada.descripcion }] : [];
+    });
   },
 
   async crear(
@@ -134,6 +212,216 @@ export const ticketsService = {
       ip: contexto.ip,
       requestId: contexto.requestId,
       metadatos: { numero: creado.numero, idCliente },
+    });
+
+    return creado;
+  },
+
+  /**
+   * Actualizacion parcial: estado, prioridad y asignacion.
+   *
+   * Es todo o nada (un solo UPDATE): si algo falla, no queda nada aplicado.
+   * Devuelve el detalle completo ya actualizado, con las transiciones nuevas,
+   * para que el panel no tenga que hacer un GET y mostrar datos viejos en el
+   * medio.
+   */
+  async actualizar(
+    usuario: UsuarioAutenticado,
+    idTicket: string,
+    entrada: ActualizarTicketEntrada,
+    contexto: { ip?: string | undefined; requestId: string },
+  ): Promise<TicketDetalleConAcciones> {
+    const esAgente = usuario.idAgente !== null;
+
+    /* Lectura con alcance: si esta fuera, 404 y no se filtra que existe. */
+    const actual = await ticketsRepository.obtenerPorId(
+      idTicket,
+      usuario.partnersHabilitados,
+    );
+    if (!actual) throw new NotFoundError('Ticket no encontrado');
+
+    /* Prioridad y asignacion son gestion interna (A.5.15, menor privilegio). */
+    if (!esAgente && (entrada.prioridad !== undefined || entrada.idAgente !== undefined)) {
+      auditar({
+        accion: 'permiso.denegado',
+        idUsuario: usuario.idUsuario,
+        entidad: 'tickets',
+        idEntidad: idTicket,
+        resultado: 'fallo',
+        ip: contexto.ip,
+        requestId: contexto.requestId,
+        metadatos: { motivo: 'usuario de cliente intento cambiar prioridad o asignacion' },
+      });
+      throw new ForbiddenError(
+        'Solo un agente puede cambiar la prioridad o la asignacion',
+      );
+    }
+
+    /* --- Estado: se valida contra la maquina de estados ------------------ */
+    let idEstadoTicket: string | undefined;
+    let estadoEsFinal: boolean | undefined;
+
+    if (entrada.estado !== undefined) {
+      if (!esEstadoConocido(actual.estado)) {
+        throw new ConflictError(
+          `El ticket esta en el estado "${actual.estado}", que no admite transiciones`,
+        );
+      }
+
+      /* 409 y no 400: el cuerpo es valido, lo que no encaja es el estado
+         actual del recurso. Un 400 diria "mandaste mal la peticion", y no es
+         eso: la misma peticion seria valida con el ticket en otro estado. */
+      if (!esTransicionValida(actual.estado, entrada.estado, esAgente)) {
+        auditar({
+          accion: 'permiso.denegado',
+          idUsuario: usuario.idUsuario,
+          entidad: 'tickets',
+          idEntidad: idTicket,
+          resultado: 'fallo',
+          ip: contexto.ip,
+          requestId: contexto.requestId,
+          metadatos: {
+            motivo: 'transicion de estado no permitida',
+            desde: actual.estado,
+            hacia: entrada.estado,
+          },
+        });
+        throw new ConflictError(
+          `No se puede pasar de "${actual.estado}" a "${entrada.estado}"`,
+        );
+      }
+
+      const catalogo = await ticketsRepository.catalogoEstados();
+      const destino = catalogo.find((e) => e.codigo === entrada.estado);
+      if (!destino) {
+        throw new ConflictError(`El estado "${entrada.estado}" no esta activo`);
+      }
+      idEstadoTicket = destino.idEstado;
+      estadoEsFinal = destino.esFinal;
+    }
+
+    /* --- Asignacion ------------------------------------------------------ */
+    if (entrada.idAgente) {
+      const existe = await ticketsRepository.agenteActivo(entrada.idAgente);
+      if (!existe) {
+        throw new BadRequestError('El agente indicado no existe o esta inactivo');
+      }
+    }
+
+    const aplicado = await ticketsRepository.actualizar(idTicket, {
+      idEstadoTicket,
+      estadoEsFinal,
+      prioridad: entrada.prioridad,
+      idAgente: entrada.idAgente,
+      fechaActualizacionEsperada: entrada.fechaActualizacion,
+    });
+
+    if (!aplicado) {
+      /* El ticket existe (se leyo arriba) y no se actualizo ninguna fila: la
+         unica causa posible es que el testigo de concurrencia no coincida. */
+      throw new ConflictError(
+        'El ticket fue modificado por otra persona. Recarga y volve a intentar.',
+      );
+    }
+
+    auditar({
+      accion: 'registro.modificado',
+      idUsuario: usuario.idUsuario,
+      entidad: 'tickets',
+      idEntidad: idTicket,
+      resultado: 'exito',
+      ip: contexto.ip,
+      requestId: contexto.requestId,
+      metadatos: {
+        numero: actual.numero,
+        ...(entrada.estado !== undefined
+          ? { estadoDesde: actual.estado, estadoHacia: entrada.estado }
+          : {}),
+        ...(entrada.prioridad !== undefined ? { prioridad: entrada.prioridad } : {}),
+        ...(entrada.idAgente !== undefined
+          ? { idAgente: entrada.idAgente ?? '(desasignado)' }
+          : {}),
+      },
+    });
+
+    return this.obtener(usuario, idTicket);
+  },
+
+  // -------------------------------------------------------------------------
+  // Hilo
+  // -------------------------------------------------------------------------
+
+  async listarDetalles(
+    usuario: UsuarioAutenticado,
+    idTicket: string,
+    entrada: { pagina: number; porPagina: number },
+  ): Promise<{
+    items: DetalleTicket[];
+    paginacion: { pagina: number; porPagina: number; total: number; totalPaginas: number };
+  }> {
+    /* Verifica alcance antes de leer el hilo: sin esto se podrian leer los
+       comentarios de un ticket ajeno conociendo su UUID. */
+    const ticket = await ticketsRepository.obtenerPorId(
+      idTicket,
+      usuario.partnersHabilitados,
+    );
+    if (!ticket) throw new NotFoundError('Ticket no encontrado');
+
+    const esAgente = usuario.idAgente !== null;
+
+    const { total, items } = await ticketsRepository.listarDetalles(
+      idTicket,
+      esAgente,
+      entrada.porPagina,
+      (entrada.pagina - 1) * entrada.porPagina,
+    );
+
+    return { items, paginacion: paginar(entrada.pagina, entrada.porPagina, total) };
+  },
+
+  async crearDetalle(
+    usuario: UsuarioAutenticado,
+    idTicket: string,
+    entrada: CrearDetalleEntrada,
+    contexto: { ip?: string | undefined; requestId: string },
+  ): Promise<{ idDetalle: string }> {
+    const ticket = await ticketsRepository.obtenerPorId(
+      idTicket,
+      usuario.partnersHabilitados,
+    );
+    if (!ticket) throw new NotFoundError('Ticket no encontrado');
+
+    const esAgente = usuario.idAgente !== null;
+
+    /* Un usuario de cliente no puede dejar notas internas ni marcar algo como
+       resolucion: se fuerza, no se rechaza, para que el campo de mas no le
+       haga fallar el envio de un comentario legitimo. */
+    const esInterno = esAgente ? entrada.esInterno : false;
+    const tipo = esAgente ? entrada.tipo : 'mensaje';
+
+    const creado = await ticketsRepository.crearDetalle({
+      idTicket,
+      idAutor: usuario.idUsuario,
+      cuerpo: entrada.cuerpo,
+      esInterno,
+      tipo,
+      idCitado: entrada.idCitado ?? null,
+    });
+
+    if (!creado) {
+      /* El INSERT valida en su WHERE que el citado sea de este ticket. */
+      throw new BadRequestError('El detalle citado no pertenece a este ticket');
+    }
+
+    auditar({
+      accion: 'registro.creado',
+      idUsuario: usuario.idUsuario,
+      entidad: 'detalle_tickets',
+      idEntidad: creado.idDetalle,
+      resultado: 'exito',
+      ip: contexto.ip,
+      requestId: contexto.requestId,
+      metadatos: { idTicket, numero: ticket.numero, esInterno, tipo },
     });
 
     return creado;

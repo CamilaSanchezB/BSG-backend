@@ -159,6 +159,7 @@ Query params (todos opcionales):
       "estado": "nuevo",             // codigo estable: para logica y filtros
       "estadoDescripcion": "Nuevo",  // texto para mostrar
       "cliente": "ACME Prueba S.A.",
+      "agente": { "idAgente": "uuid", "nombre": "Agente Prueba" },  // o null
       "fechaCreacion": "2026-12-04T01:05:00.000Z",
       "fechaCierre": null
     }
@@ -177,8 +178,35 @@ para lógica: cambia al renombrar un estado, el código no.
 
 ### `GET /tickets/:id`
 
-Lo mismo (incluido `estado` + `estadoDescripcion`) más `descripcion`,
-`idCliente`, `idAgente`.
+Todo lo del listado más:
+
+```jsonc
+{
+  // ... campos del listado ...
+  "descripcion": "Error al iniciar sesion desde ayer",
+  "idCliente": "uuid",
+  "fechaActualizacion": "2026-12-04T01:27:46.621Z",
+  "transicionesPosibles": [
+    { "estado": "en_espera", "descripcion": "En espera de cliente" },
+    { "estado": "resuelto",  "descripcion": "Resuelto" },
+    { "estado": "cancelado", "descripcion": "Cancelado" }
+  ],
+  "puedeGestionar": true
+}
+```
+
+**`transicionesPosibles`** son los estados a los que **este usuario** puede
+mover **este ticket**, ya filtrados por la máquina de estados y por el rol. El
+panel no tiene que reimplementar ninguna regla: pinta un botón por entrada.
+**Lista vacía = no hay acciones de estado disponibles**, y es un caso normal
+(un ticket cerrado, o un usuario de cliente en un ticket que todavía no está
+resuelto).
+
+**`puedeGestionar`** es `true` solo para agentes internos: indica si puede
+cambiar `prioridad` y `idAgente`. Un usuario de cliente recibe `false` y un
+403 si lo intenta igual.
+
+**`fechaActualizacion`** es el testigo de concurrencia — ver `PATCH`.
 
 - **404** si no existe **o si está fuera del alcance del usuario**. Un usuario
   de cliente que pide el UUID de un ticket ajeno recibe 404, no 403: un 403
@@ -206,6 +234,183 @@ Lo mismo (incluido `estado` + `estadoDescripcion`) más `descripcion`,
   Si manda uno ajeno → **403** y queda auditado.
 - Un **agente** sí tiene que mandar `idCliente` → si falta, **400**.
 - El ticket nace en estado `nuevo`.
+
+### `PATCH /tickets/:id`
+
+Actualización parcial. Los tres campos son opcionales pero **hay que mandar al
+menos uno** de `estado`, `prioridad`, `idAgente` (un PATCH vacío da 400).
+
+```jsonc
+// request — mandar solo lo que cambia
+{
+  "estado": "en_progreso",                          // codigo, opcional
+  "prioridad": "critica",                           // opcional
+  "idAgente": "uuid",                               // o null para desasignar
+  "fechaActualizacion": "2026-12-04T01:27:46.621Z"  // testigo, opcional
+}
+```
+
+Semántica de cada campo, confirmada:
+
+- **Omitir una clave = no tocar ese campo.** No mandes `undefined`; los
+  esquemas son `strict` y una clave no declarada da 400.
+- **`"idAgente": null` = desasignar**, explícitamente distinto de omitirla.
+- **Es todo o nada.** Un solo `UPDATE`: si algo falla, no queda nada aplicado.
+  Podés decirle al usuario con certeza que no se aplicó ningún cambio.
+
+**Devuelve 200 con el detalle completo ya actualizado** (incluidos
+`estadoDescripcion`, `fechaCierre`, `agente` y las `transicionesPosibles`
+nuevas). No hace falta un GET después, así que no hay ventana donde la
+pantalla muestre datos viejos.
+
+#### Concurrencia
+
+`fechaActualizacion` es optimistic locking. Mandá el valor que trajo el
+detalle; si alguien modificó el ticket en el medio, la API responde **409**:
+
+```jsonc
+{ "error": { "codigo": "CONFLICTO",
+             "mensaje": "El ticket fue modificado por otra persona. Recarga y volve a intentar.",
+             "requestId": "..." } }
+```
+
+Si **omitís** `fechaActualizacion` no se verifica nada y gana el último que
+escribe, en silencio. Es opcional para no romper clientes simples, pero
+mandalo: dos agentes sobre el mismo ticket es el caso normal, no el raro.
+
+Nota técnica: el valor se compara truncado al **milisegundo**. `timestamptz`
+guarda microsegundos pero un `Date` de JavaScript no llega ahí, así que sin
+truncar ningún testigo coincidiría nunca.
+
+#### Códigos de error
+
+| situación | código | |
+|---|---|---|
+| transición no permitida | **409** `CONFLICTO` | el cuerpo es válido; lo que no encaja es el estado actual del recurso |
+| testigo de concurrencia desactualizado | **409** `CONFLICTO` | |
+| estado inexistente (`"estado":"inventado"`) | **400** `valor_no_permitido` | no pasa la validación del enum |
+| PATCH vacío | **400** | |
+| usuario de cliente toca `prioridad` o `idAgente` | **403** `NO_AUTORIZADO` | queda auditado |
+| `idAgente` que no existe o está inactivo | **400** | |
+| ticket fuera de alcance | **404** | |
+
+La diferencia 409 / 400 importa para redactar el mensaje: **409 = "el ticket
+cambió o no está en condiciones"** (recargar y reintentar), **400 = "la
+petición está mal formada"** (no reintentar igual).
+
+### Máquina de estados
+
+Hay máquina de estados, y la API es la única autoridad. Esto es informativo
+—usá `transicionesPosibles`, no esta tabla— pero sirve para entender el flujo:
+
+| desde | un AGENTE puede ir a | un USUARIO DE CLIENTE puede ir a |
+|---|---|---|
+| `nuevo` | `asignado`, `en_progreso`, `cancelado` | — |
+| `asignado` | `en_progreso`, `en_espera`, `cancelado` | — |
+| `en_progreso` | `en_espera`, `resuelto`, `cancelado` | — |
+| `en_espera` | `en_progreso`, `resuelto`, `cancelado` | — |
+| `resuelto` | `cerrado`, `en_progreso` (reapertura) | `cerrado` (confirmar) |
+| `cerrado` | — | — |
+| `cancelado` | — | — |
+
+`cerrado` y `cancelado` son definitivos: no tienen salida. Para reabrir algo
+cerrado se abre un ticket nuevo citando el anterior.
+
+`fechaCierre` se completa al entrar a un estado final (`cerrado`, `cancelado`)
+y se limpia al reabrir. `resuelto` **no** es final: el ticket está resuelto
+pero pendiente de confirmación.
+
+### Hilo del ticket
+
+El recurso se llama `detalles`, como la tabla `detalle_tickets`.
+
+#### `GET /tickets/:id/detalles`
+
+Query: `pagina` (1), `porPagina` (50, máx 100). **Orden ascendente por fecha.**
+
+```jsonc
+// 200
+{
+  "items": [
+    {
+      "idDetalle": "uuid",
+      "cuerpo": "Ya revisamos el acceso, proba de nuevo",
+      "tipo": "mensaje",             // mensaje | comentario | resolucion
+      "esInterno": false,
+      "idCitado": null,              // detalle del mismo ticket al que responde
+      "autor": { "idUsuario": "uuid", "nombre": "Agente Prueba" },
+      "fechaCreacion": "2026-12-04T15:30:00.000Z"
+    }
+  ],
+  "paginacion": { "pagina": 1, "porPagina": 50, "total": 3, "totalPaginas": 1 }
+}
+```
+
+#### `POST /tickets/:id/detalles`
+
+```jsonc
+{
+  "cuerpo": "Sigue sin funcionar",   // 1-10000 caracteres, obligatorio
+  "esInterno": false,                // default false; solo agentes pueden true
+  "tipo": "mensaje",                 // default mensaje; solo agentes lo cambian
+  "idCitado": "uuid"                 // opcional, debe ser del MISMO ticket
+}
+```
+
+**201** `{ "idDetalle": "uuid" }`.
+
+- `idCitado` de otro ticket da **400** `El detalle citado no pertenece a este ticket`.
+- Ticket fuera de alcance da **404**.
+- **Comentar no cambia el estado del ticket.** No hay efectos secundarios: si
+  querés mover el estado, es un `PATCH` aparte. No tenés que recargar el
+  detalle después de comentar.
+
+#### Notas internas — importante
+
+**Sí existe la distinción**, y el backend la filtra.
+
+`esInterno: true` es una nota visible **solo para agentes internos**. Para un
+usuario de cliente esas entradas **se excluyen en la consulta SQL**: no salen
+de la base y no llegan al navegador. No las ocultes en la UI, no están.
+
+Verificado: un hilo con 3 entradas (1 interna) devuelve `total: 3` al agente y
+`total: 2` al usuario de cliente.
+
+Si un usuario de cliente manda `esInterno: true` o `tipo: "resolucion"`, los
+valores **se fuerzan** a `false` / `"mensaje"` en lugar de rechazar la
+petición: un campo de más no debería hacerle fallar un comentario legítimo.
+
+En la base la columna es `visibilidad` (true = la ve el cliente). La API la
+expone invertida como `esInterno` porque un booleano llamado "visibilidad"
+invita a equivocarse de signo.
+
+---
+
+## Agentes
+
+### `GET /agentes`
+
+Listado para el selector de asignación. Query: `pagina`, `porPagina` (50, máx
+100), `busqueda` (sobre nombre y email).
+
+```jsonc
+// 200
+{
+  "items": [
+    { "idAgente": "uuid", "nombre": "Agente Prueba", "email": "agente.prueba@basalto.com" }
+  ],
+  "paginacion": { "pagina": 1, "porPagina": 50, "total": 2, "totalPaginas": 1 }
+}
+```
+
+El campo es `idAgente`, el mismo nombre que acepta `PATCH /tickets/:id`.
+
+**Un usuario de cliente recibe 403**, no una lista vacía: la nómina interna no
+es algo que deba poder enumerar, aunque tenga lectura sobre tickets. Escondé
+el selector cuando `puedeGestionar` sea `false` — pero el control real es el
+403, no el `display:none`.
+
+Solo devuelve agentes activos cuyo usuario también esté activo.
 
 ---
 
@@ -239,17 +444,260 @@ Query params (todos opcionales):
 el valor que espera `POST /tickets` en su campo `idCliente`. Lo que recibís es
 lo que mandás, sin traducir nombres en el medio.
 
-**Mismo endpoint para los dos tipos de usuario**, no hace falta ramificar el
-formulario:
+**Alcance.** El filtro vive en el SQL, igual que en tickets: quien esté
+habilitado sobre un subconjunto de partners solo ve ésos, y buscar el nombre
+de otro devuelve 0 resultados en lugar de un 403.
 
-- **Agente**: ve todos los partners activos.
-- **Usuario de cliente**: ve **solo el suyo**. El filtro es el mismo de
-  tickets y vive en el SQL, así que buscar por el nombre de otro cliente
-  devuelve 0 resultados, no un 403.
+**El rol `usuario_cliente` ya NO tiene `partners:lectura`** y recibe **403**
+en este módulo. Se le había concedido para que el selector de cliente del alta
+de tickets fuera uno solo para los dos tipos de usuario, pero resultó
+innecesario: a un usuario de cliente no se le muestra ese selector, porque no
+manda `idCliente` (el backend le pone el suyo). Con el permiso puesto, el menú
+le mostraba una sección "Clientes" con una sola fila: su propia organización.
+
+Se quitó por menor privilegio (A.5.15). Si en algún momento hace falta una
+pantalla "mi organización", se vuelve a conceder en `db/seed.sql` y el alcance
+por SQL ya garantiza que vea solo el suyo.
 
 Solo devuelve partners con `activo = true`. Los comodines de `LIKE` (`%`, `_`)
 que escriba el usuario se neutralizan: buscar `%` da 0 resultados, no la lista
 completa.
+
+### `GET /partners/:id`
+
+Detalle. Requiere permiso `partners:lectura`, igual que el listado.
+
+```jsonc
+// 200
+{
+  "idCliente": "uuid",
+  "nombre": "ACME Prueba S.A.",
+  "codigo": "ACMEP",
+  "clasificacion": "cliente",          // cliente | proveedor
+  "tipo": "Empresa",                   // descripcion de tipos_partners
+  "activo": true,
+  "potencial": false,                  // true = prospecto
+  "cuit": "30711234567",               // o null
+  "telefono": "1145678900",            // o null
+  "mail": "contacto@acmeprueba.com",   // o null
+  "condicionIva": "responsable inscripto",  // o null
+  "origen": "referido",                // o null
+  "contacto": { "nombre": "...", "email": "..." },  // o null
+  "fechaAlta": "2026-12-04T01:02:11.719Z",
+  "fechaBaja": null
+}
+```
+
+- **404** si no existe **o si está fuera del alcance** del usuario. Mismo
+  criterio que tickets: un 403 confirmaría que ese UUID es un partner real.
+- **400** si el `id` no es un UUID válido.
+- A diferencia del listado, **no filtra por `activo`**: el detalle de un
+  partner dado de baja tiene que poder consultarse, porque un ticket viejo
+  puede apuntar a él. Mirá el campo `activo` para mostrar el estado.
+- `contacto` es el contacto principal designado (`partners.id_usuario_contacto`),
+  que la base garantiza que pertenece a ese mismo partner. Es `null` si no hay
+  ninguno designado.
+
+---
+
+## Usuarios
+
+Todo el módulo requiere permiso sobre `usuarios`: `lectura` para consultar,
+`escritura` para crear y editar. **"Ser administrador" y "tener
+`usuarios:escritura`" son la misma condición** — no hay un rol especial ni un
+flag aparte. Usá `puede('usuarios','escritura')` sobre `usuario.permisos`.
+
+### `GET /usuarios`
+
+| param | tipo | default | notas |
+|---|---|---|---|
+| `pagina` | entero ≥ 1 | 1 | |
+| `porPagina` | entero 1–100 | 20 | |
+| `busqueda` | texto 1–100 | — | sobre nombre **y** email |
+| `activo` | `true` \| `false` | — | sin filtro muestra activos e inactivos |
+| `esAgente` | `true` \| `false` | — | |
+| `rol` | nombre de rol | — | |
+| `idCliente` | uuid | — | usuarios habilitados sobre ese partner |
+
+```jsonc
+// 200
+{
+  "items": [
+    {
+      "idUsuario": "uuid",
+      "email": "agente.prueba@basalto.com",
+      "nombre": "Agente Prueba",
+      "activo": true,
+      "esAgente": true,
+      "roles": ["agente"],
+      "clientes": [ { "idCliente": "uuid", "nombre": "ACME Prueba S.A." } ],
+      "fechaCreacion": "2026-12-04T01:02:11.719Z"
+    }
+  ],
+  "paginacion": { "pagina": 1, "porPagina": 20, "total": 4, "totalPaginas": 1 }
+}
+```
+
+`activo` **no** tiene valor por defecto: el listado muestra activos e
+inactivos. Esconder los desactivados haría invisible justo lo que hay que
+revisar en una auditoría de accesos (A.5.18).
+
+### `GET /usuarios/:id`
+
+Todo lo del listado más `fechaActualizacion`, los **permisos efectivos**
+(misma forma que en `/auth/yo`) y el estado de la invitación:
+
+```jsonc
+{
+  // ... campos del listado ...
+  "fechaActualizacion": "2026-12-04T15:00:00.000Z",
+  "permisos": [ { "modulo": "tickets", "lectura": true, "escritura": true } ],
+  "invitacion": {
+    "pendiente": true,                              // sin usar y sin vencer
+    "fechaExpiracion": "2026-12-07T15:00:00.000Z",
+    "fechaUso": null                                // cuándo definió su clave
+  }
+}
+```
+
+**404** si no existe.
+
+### `GET /roles`
+
+Catálogo de roles asignables. No es un enum fijo en código: sale de la tabla.
+
+```jsonc
+{ "items": [ { "idRol": "uuid", "nombre": "administrador", "descripcion": "Acceso total al sistema" } ] }
+```
+
+Hoy hay cuatro: `administrador`, `administrativo`, `agente`,
+`usuario_cliente`. En el alta y la edición los roles se mandan **por nombre**,
+no por UUID: `roles.nombre` es único y estable, y es lo que ya devuelve
+`usuario.roles` en el login.
+
+### `POST /usuarios`
+
+```jsonc
+{
+  "email": "nuevo@somosbasalto.com",   // único, se normaliza a minúsculas
+  "nombre": "Nombre Completo",         // 2-120 caracteres
+  "roles": ["agente"],                 // al menos uno, por nombre
+  "esAgente": true,                    // default false
+  "idClientes": []                     // partners habilitados
+}
+```
+
+**No existe el campo `contrasena`.** Si lo mandás recibís **400** con
+`codigo: "campo_no_permitido"`. La credencial la define siempre el titular.
+
+Reglas de coherencia, validadas sobre el estado resultante:
+- un **agente interno** no se habilita sobre clientes (`idClientes` vacío);
+- un usuario que **no** es agente necesita al menos un `idCliente`.
+
+```jsonc
+// 201 + header Location
+{
+  "idUsuario": "uuid",
+  "invitacion": {
+    "token": "x7Qk…",                  // 43 caracteres, base64url
+    "fechaExpiracion": "2026-12-07T15:00:00.000Z",
+    "rutaCanje": "/definir-contrasena?token=x7Qk…"
+  }
+}
+```
+
+**El token viaja una sola vez, en esta respuesta.** No se guarda en claro en
+ningún lado (en la base vive su SHA-256), así que no hay forma de volver a
+mostrarlo: si se pierde, hay que reenviar la invitación. Mostralo una vez y
+dejá copiarlo; no lo persistas en el navegador.
+
+`rutaCanje` es relativa a propósito: el panel la compone con su propio origen.
+
+- **409** `CONFLICTO` si el email ya existe (la colisión es
+  case-insensitive, sobre `lower(email)`).
+- **400** si hay `idClientes` que no corresponden a ningún partner.
+
+### `PATCH /usuarios/:id`
+
+```jsonc
+{
+  "nombre": "Nombre Nuevo",   // opcional
+  "activo": false,            // desactivar es acá, no una ruta aparte
+  "roles": ["agente"],        // reemplaza el conjunto completo
+  "esAgente": true,
+  "idClientes": ["uuid"]      // reemplaza el conjunto completo
+}
+```
+
+Al menos un campo; un PATCH vacío da **400**. Devuelve **200** con el detalle
+completo ya actualizado, igual que el PATCH de tickets.
+
+**`email` no es editable**: es el identificador de la cuenta y cambiarlo sin
+revalidar la casilla permitiría apropiarse de una sesión ajena. Si llega,
+**400** `campo_no_permitido`.
+
+`roles` e `idClientes` **reemplazan el conjunto**, no agregan. Mandá la lista
+final completa.
+
+#### Protección contra auto-bloqueo (A.8.2)
+
+Dos cosas que el propio administrador **no** puede hacerse a sí mismo, las dos
+con **403**:
+
+- desactivarse (`activo: false`);
+- quitarse `usuarios:escritura` cambiando sus propios roles.
+
+Sin eso, un descuido deja el sistema sin nadie que pueda administrar accesos y
+solo se arregla con SQL a mano. Confirmar su propio rol de administrador sí
+funciona (200).
+
+Al desactivar un agente **no se borra** su fila de `agentes`, se marca
+inactiva: los tickets históricos tienen que seguir mostrando quién los
+atendió. Lo mismo con los vínculos a clientes.
+
+### `POST /usuarios/:id/invitacion`
+
+Reenvía la invitación, **invalidando la anterior** (hay una sola vigente por
+usuario). **201** `{ "invitacion": { … } }`, misma forma que en el alta.
+
+**409** si el usuario **ya definió su contraseña**: esto no sirve para
+restablecer una clave. Un reenvío sobre una cuenta activa sería un camino para
+apropiarse de ella sin conocer su credencial. El restablecimiento de
+contraseña es otra cosa y todavía no existe.
+
+---
+
+## Invitaciones (público)
+
+Estas dos rutas **no llevan `Authorization`**: se llaman cuando el usuario
+todavía no tiene credencial. La credencial *es* el token. Llevan el limitador
+estricto de `/auth` (10 intentos por ventana).
+
+### `GET /auth/invitacion/:token`
+
+```jsonc
+{ "valida": true }
+```
+
+Siempre **200**. No revela a quién pertenece el token ni su email: solo si es
+canjeable. Usalo para no pedirle una contraseña que no vas a poder guardar.
+
+### `POST /auth/invitacion/canjear`
+
+```jsonc
+{ "token": "x7Qk…", "contrasena": "al menos 12 caracteres" }
+```
+
+**204** sin cuerpo. **No devuelve sesión**: el usuario inicia sesión
+normalmente con la clave que acaba de definir, por `POST /auth/login`.
+
+- **401** si el token no existe, ya se usó o venció. Mensaje único para los
+  tres casos.
+- **409** si dos canjes llegan a la vez con el mismo token: pasa uno solo.
+- **400** si la contraseña tiene menos de 12 o más de 128 caracteres.
+
+Verificado: tras el canje la clave vieja no sirve y la nueva sí; reusar el
+token da 401.
 
 ---
 
@@ -335,23 +783,49 @@ El frontend puede además *enviar* su propio `X-Request-Id`
 
 ## CORS
 
-Orígenes permitidos por `CORS_ORIGINS` en el `.env` del backend; por defecto
-`http://localhost:3000`. Si el frontend corre en otro puerto hay que agregarlo
-ahí o el navegador bloquea las llamadas. `credentials: true` está activo, así
-que **`fetch` necesita `credentials: 'include'`** para que viaje la cookie de
-refresh.
+Orígenes permitidos por defecto, los dos:
+
+```
+http://localhost:3000
+http://127.0.0.1:3000
+```
+
+Van los dos porque **para el navegador `localhost` y `127.0.0.1` son orígenes
+distintos**, aunque resuelvan a la misma máquina. El síntoma de que falte uno
+es confuso: la página carga bien y todas las llamadas fallan después con
+"Failed to fetch".
+
+`credentials: true` está activo, así que **`fetch` necesita
+`credentials: 'include'`** para que viaje la cookie de refresh.
+
+Un origen no permitido recibe **403** con `codigo: "NO_AUTORIZADO"` y queda en
+el log como `warn`. Si el panel se muda a otro puerto hay que agregarlo a
+`CORS_ORIGINS` (está en el `.env` de la raíz del backend, y en `backend/.env`
+si la API corre fuera de Docker).
 
 ---
 
 ## Usuarios de prueba
 
-Ya cargados en el contenedor local. Contraseña de ambos:
+Ya cargados en el contenedor local. Contraseña de los cuatro:
 `ClaveDePrueba123`
 
-| email | tipo | ve |
-|---|---|---|
-| `agente.prueba@basalto.com` | agente interno | todos los clientes |
-| `cliente.prueba@acme.com` | usuario de cliente | solo ACME Prueba S.A. |
+| email | rol | ve | notas |
+|---|---|---|---|
+| `admin@somosbasalto.com` | `administrador` | todo | los 7 módulos en lectura y escritura; también agente interno |
+| `admin.prueba@basalto.com` | `administrador` | todo | ídem; también es agente interno |
+| `agente.prueba@basalto.com` | `agente` | todos los clientes | |
+| `cliente.prueba@acme.com` | `usuario_cliente` | solo ACME Prueba S.A. | |
+
+Están en **`db/datos-prueba.sql`**, que es idempotente y reproducible. No se
+ejecuta solo con `docker compose up`, a propósito: si estuviera en la cadena
+de inicialización, cualquiera que copie ese compose a otro entorno se llevaría
+usuarios con una contraseña publicada. Para aplicarlo:
+
+```bash
+docker compose cp db/datos-prueba.sql db:/tmp/dp.sql
+docker compose exec -T -e PGCLIENTENCODING=UTF8 db psql -U basalto -d basalto -f /tmp/dp.sql
+```
 
 Son datos de desarrollo en un contenedor local. No sirven para nada fuera de
 esta máquina.
@@ -362,8 +836,12 @@ esta máquina.
 
 Para que el frontend no los asuma disponibles:
 
-- Módulos `productos`, `precios`, `comprobantes`, `archivos`: los permisos ya
-  existen y se resuelven, pero **las rutas no están**. Responden `auth`,
-  `tickets` y `partners` (solo el listado).
-- `PATCH /tickets/:id` (cambio de estado, reasignación) y el hilo de
-  `detalle_tickets`: no implementados.
+- **Restablecimiento de contraseña** para una cuenta ya activa: no existe.
+  `POST /usuarios/:id/invitacion` sirve solo para quien todavía no definió la
+  suya, y da 409 en cualquier otro caso.
+- **Cambio de contraseña** por el propio usuario: tampoco existe todavía.
+- Módulos `productos`, `precios`, `comprobantes`, `archivos`: permisos
+  resueltos, rutas no implementadas.
+- Responden hoy: `auth` (incluidas las invitaciones), `tickets` (completo),
+  `partners` (listado + detalle), `agentes` (listado), `usuarios` (completo)
+  y `roles`.
