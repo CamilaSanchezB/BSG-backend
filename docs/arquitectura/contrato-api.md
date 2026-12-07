@@ -2085,6 +2085,17 @@ Para que el frontend no los asuma disponibles:
   CAE, ni estado de autorización: el sistema **registra** comprobantes, no los
   emite ante ARCA. Si eso entra en el alcance son columnas nuevas y un estado
   por comprobante, y entonces el «no se edita» hay que revisarlo entero.
+- **Los datos del partner no quedan congelados en el comprobante.** El
+  comprobante guarda `id_partner` y nada más: la razón social, el CUIT y la
+  condición de IVA se leen de `partners`, que es una tabla viva. Un documento
+  reimpreso un año después sale con los datos de hoy, no con los que tenía el
+  papel original — si a un partner le cambia la condición de IVA o se le
+  corrige un CUIT, la copia impresa y la archivada dejan de decir lo mismo.
+  Es el mismo problema que el módulo evita en todo lo demás, escapándose por
+  la ruta de la impresión. La solución es guardar en el comprobante esos tres
+  datos **tal como estaban al emitir** (que es por lo que los sistemas de
+  facturación los duplican, y no es redundancia); son columnas nuevas, una
+  migración y una decisión de negocio.
 - **El orden de carga de los renglones no se puede reconstruir.**
   `detalle_comprobantes` no tiene columna de orden, así que el detalle los
   devuelve por `id_detalle_comprobante`: estable entre lecturas, pero no es el
