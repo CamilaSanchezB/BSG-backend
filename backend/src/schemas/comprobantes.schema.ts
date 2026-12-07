@@ -1,0 +1,160 @@
+/**
+ * Esquemas de entrada de comprobantes.
+ *
+ * Los dos enums espejan `tipo_comprobante` y `letra_comprobante` del schema.
+ * No se validan uno contra el otro ni contra la condicion de IVA del partner:
+ * la base tiene los dos enums por separado, sin CHECK cruzado, y la tabla de
+ * combinaciones validas todavia no existe. Es la misma deuda abierta en
+ * partner <-> lista de precios.
+ *
+ * `puntoVenta` y `numero` son CADENAS de digitos, no numeros: en la base son
+ * `varchar` con un CHECK de solo digitos y los ceros de adelante son parte
+ * del numero impreso. Se normalizan a 5 y 8 digitos al entrar (ver abajo).
+ */
+import { z } from 'zod';
+
+export const uuidSchema = z.string().uuid('debe ser un UUID valido');
+
+const booleanoDeQuery = z.enum(['true', 'false']).transform((v) => v === 'true');
+
+/** Espeja el enum `tipo_comprobante`. */
+export const tipoComprobante = z.enum([
+  'PPTO',
+  'R',
+  'FC',
+  'FCE',
+  'NC',
+  'NCE',
+  'ND',
+  'RC',
+  'OP',
+]);
+
+/** Espeja el enum `letra_comprobante`. */
+export const letraComprobante = z.enum(['A', 'B', 'C', 'E', 'M', 'X']);
+
+/**
+ * Numeracion.
+ *
+ * El `regex` da `formato_invalido` cuando llega algo que no es un digito, y
+ * el `transform` completa con ceros a la izquierda ANTES de que el valor
+ * llegue al servicio. La normalizacion no es cosmetica: `comprobantes_
+ * numeracion_uq` es sobre el texto guardado, asi que sin padding "42" y
+ * "00000042" serian dos facturas distintas para la base y la misma factura
+ * para la persona que la carga.
+ */
+const digitos = (largo: number) =>
+  z
+    .string()
+    .trim()
+    .regex(new RegExp(`^[0-9]{1,${largo}}$`), `solo digitos, hasta ${largo}`)
+    .transform((v) => v.padStart(largo, '0'));
+
+export const puntoVenta = digitos(5);
+export const numeroComprobante = digitos(8);
+
+/* Topes de las columnas: numeric(14,2) y numeric(14,4). Acotarlos aqui
+   convierte un desborde de la base (error 500 crudo) en un 400 con campo. */
+const MAX_IMPORTE = 999_999_999_999.99;
+const MAX_CANTIDAD = 9_999_999_999.9999;
+
+/**
+ * Un renglon.
+ *
+ * No tiene precio unitario y eso es del esquema: `detalle_comprobantes`
+ * guarda `cantidad` y `total_sin_iva` (el neto del renglon ENTERO). Guardar
+ * tambien el unitario deja dos verdades en cuanto hay un redondeo.
+ *
+ * `totalIva` tampoco se recibe: es una columna generada,
+ * `round(total_sin_iva * porcentaje_iva / 100, 2)`.
+ */
+const renglonComprobante = z
+  .object({
+    idProducto: uuidSchema,
+    cantidad: z.coerce.number().positive().max(MAX_CANTIDAD),
+    totalSinIva: z.coerce.number().min(0).max(MAX_IMPORTE),
+    porcentajeIva: z.coerce.number().min(0).max(100),
+  })
+  .strict();
+
+export const listarComprobantesQuery = z
+  .object({
+    pagina: z.coerce.number().int().positive().default(1),
+    porPagina: z.coerce.number().int().positive().max(100).default(20),
+    /** Sobre `numero` Y la razon social del partner. */
+    busqueda: z.string().trim().min(1).max(100).optional(),
+    tipo: tipoComprobante.optional(),
+    letra: letraComprobante.optional(),
+    idPartner: uuidSchema.optional(),
+    /* Sobre `fecha_emision`, no sobre `fecha_creacion`: quien busca "las
+       facturas de noviembre" quiere las emitidas en noviembre. */
+    desde: z.string().date('debe ser una fecha AAAA-MM-DD').optional(),
+    hasta: z.string().date('debe ser una fecha AAAA-MM-DD').optional(),
+    /** `false` trae los comprobantes a los que todavia les falta el PDF. */
+    conArchivo: booleanoDeQuery.optional(),
+  })
+  .strict()
+  .refine((d) => d.desde === undefined || d.hasta === undefined || d.desde <= d.hasta, {
+    message: 'desde no puede ser posterior a hasta',
+    path: ['desde'],
+  });
+
+export const comprobanteIdParams = z.object({ id: uuidSchema }).strict();
+
+/**
+ * Alta de cabecera y renglones en UNA llamada.
+ *
+ * Los totales de la cabecera no se reciben: los suma el backend a partir de
+ * los renglones, con la misma aritmetica que las columnas generadas. Si se
+ * recibieran y no coincidieran, habria dos verdades sobre cuanto sale el
+ * comprobante.
+ */
+export const crearComprobanteBody = z
+  .object({
+    /* idPartner y no idCliente: un comprobante puede ser de un proveedor
+       (una OP), y ahi "cliente" seria falso. Es el mismo uuid que
+       GET /partners devuelve como idCliente. */
+    idPartner: uuidSchema,
+    tipo: tipoComprobante,
+    letra: letraComprobante,
+    puntoVenta,
+    numero: numeroComprobante,
+    /** Sin fecha, `CURRENT_DATE` (es el default de la columna). */
+    fechaEmision: z.string().date('debe ser una fecha AAAA-MM-DD').optional(),
+    porcentajeDto: z.coerce.number().min(0).max(100).default(0),
+    /** El PDF, ya subido con POST /archivos. */
+    idArchivo: uuidSchema.optional(),
+    /* El tope no es un limite del negocio sino de la peticion: una cabecera
+       con decenas de miles de renglones es un problema de disponibilidad
+       (A.8.6), no una factura. */
+    renglones: z.array(renglonComprobante).min(1).max(500),
+  })
+  .strict();
+
+/**
+ * Edicion.
+ *
+ * Un solo campo: `idArchivo`. `null` desvincula sin borrar el archivo (la FK
+ * es ON DELETE SET NULL y el archivo sigue en el explorador).
+ *
+ * El tipo, la letra, la numeracion, el partner, la fecha y los renglones NO
+ * se editan: un comprobante emitido es un documento, y si se pudiera editar,
+ * el PDF adjunto y los datos dejarian de decir lo mismo. `strict()` hace que
+ * cualquier otro campo vuelva como `campo_no_permitido`.
+ */
+export const actualizarComprobanteBody = z
+  .object({
+    idArchivo: uuidSchema.nullable(),
+    /** Testigo de concurrencia. Si llega viejo, 409. */
+    fechaActualizacion: z
+      .string()
+      .datetime({ offset: true, message: 'debe ser una fecha ISO-8601 con zona' })
+      .optional(),
+  })
+  .strict();
+
+export type ListarComprobantesQuery = z.infer<typeof listarComprobantesQuery>;
+export type ComprobanteIdParams = z.infer<typeof comprobanteIdParams>;
+export type CrearComprobanteBody = z.infer<typeof crearComprobanteBody>;
+export type ActualizarComprobanteBody = z.infer<typeof actualizarComprobanteBody>;
+export type RenglonEntrada = z.infer<typeof renglonComprobante>;

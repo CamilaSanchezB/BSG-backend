@@ -15,6 +15,7 @@ import { rolesRouter } from './roles.routes.js';
 import { archivosRouter } from './archivos.routes.js';
 import { productosRouter, unidadesRouter } from './productos.routes.js';
 import { listasPreciosRouter } from './listas-precios.routes.js';
+import { comprobantesRouter } from './comprobantes.routes.js';
 import { dbSaludable } from '../config/db.js';
 
 export const apiRouter = Router();
@@ -41,8 +42,7 @@ apiRouter.use('/archivos', archivosRouter);
 apiRouter.use('/productos', productosRouter);
 apiRouter.use('/unidades', unidadesRouter);
 apiRouter.use('/listas-precios', listasPreciosRouter);
+apiRouter.use('/comprobantes', comprobantesRouter);
 
-/* Modulos siguientes, uno por dominio del schema:
-     apiRouter.use('/comprobantes', comprobantesRouter);
-   Cada uno repite la misma estructura: routes -> controller -> service ->
+/* Cada modulo repite la misma estructura: routes -> controller -> service ->
    repository, con authenticate + authorize('<modulo>', '<accion>').  */

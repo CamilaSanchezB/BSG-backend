@@ -1,0 +1,315 @@
+/**
+ * Servicio de comprobantes.
+ *
+ * El modulo es deliberadamente angosto: se listan, se consultan, se cargan y
+ * se les vincula el PDF. No hay DELETE, no hay baja logica y no se edita
+ * nada fiscal.
+ *
+ * El motivo no es falta de tiempo. Un comprobante es el registro de algo que
+ * ya paso, y lo que corrige la plata emitida es otro comprobante: para eso
+ * estan `NC`, `NCE` y `ND` en el enum. Si la cabecera se pudiera editar, el
+ * PDF adjunto y los datos dejarian de decir lo mismo y no habria forma de
+ * saber cual de los dos vale. Y `detalle_comprobantes` cuelga con ON DELETE
+ * CASCADE, asi que un DELETE de cabecera se llevaria los renglones sin
+ * preguntar.
+ *
+ * La consecuencia incomoda, dicha en voz alta: un comprobante cargado con un
+ * numero mal tipeado queda asi. Con NC/ND se arregla el importe, no el
+ * numero. Si eso pasa seguido en produccion, el camino no es abrir el PATCH
+ * sino un DELETE acotado (creado hace menos de N minutos, sin archivo
+ * vinculado, auditado); no se escribe antes de que haga falta.
+ */
+import { withTransaction } from '../config/db.js';
+import {
+  comprobantesRepository,
+  etiquetaComprobante,
+  type Comprobante,
+  type ComprobanteDetalle,
+  type RenglonParaInsertar,
+} from '../repositories/comprobantes.repository.js';
+import { BadRequestError, ConflictError, NotFoundError } from '../utils/errors.js';
+import { auditar } from '../utils/audit.js';
+import type { CampoInvalido } from '../middlewares/validate.js';
+import type { UsuarioAutenticado } from '../types/auth.js';
+
+interface Contexto {
+  ip?: string | undefined;
+  requestId: string;
+}
+
+interface Paginacion {
+  pagina: number;
+  porPagina: number;
+  total: number;
+  totalPaginas: number;
+}
+
+function paginar(pagina: number, porPagina: number, total: number): Paginacion {
+  return { pagina, porPagina, total, totalPaginas: Math.ceil(total / porPagina) };
+}
+
+/** Error de base por violacion de unicidad. */
+function esNumeracionDuplicada(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    (err as { code?: unknown }).code === '23505' &&
+    (err as { constraint?: unknown }).constraint === 'comprobantes_numeracion_uq'
+  );
+}
+
+export const comprobantesService = {
+  async listar(
+    usuario: UsuarioAutenticado,
+    entrada: {
+      pagina: number;
+      porPagina: number;
+      busqueda?: string | undefined;
+      tipo?: string | undefined;
+      letra?: string | undefined;
+      idPartner?: string | undefined;
+      desde?: string | undefined;
+      hasta?: string | undefined;
+      conArchivo?: boolean | undefined;
+    },
+  ): Promise<{ items: Comprobante[]; paginacion: Paginacion }> {
+    const { total, items } = await comprobantesRepository.listar({
+      partnersHabilitados: usuario.partnersHabilitados,
+      busqueda: entrada.busqueda,
+      tipo: entrada.tipo,
+      letra: entrada.letra,
+      idPartner: entrada.idPartner,
+      desde: entrada.desde,
+      hasta: entrada.hasta,
+      conArchivo: entrada.conArchivo,
+      limite: entrada.porPagina,
+      desplazamiento: (entrada.pagina - 1) * entrada.porPagina,
+    });
+
+    return { items, paginacion: paginar(entrada.pagina, entrada.porPagina, total) };
+  },
+
+  /**
+   * Detalle con renglones.
+   *
+   * 404 y no 403 cuando el comprobante existe pero esta fuera del alcance: un
+   * 403 confirmaria que ese uuid existe en otra organizacion (A.8.3).
+   */
+  async obtener(usuario: UsuarioAutenticado, idComprobante: string): Promise<ComprobanteDetalle> {
+    const cabecera = await comprobantesRepository.obtenerPorId(
+      idComprobante,
+      usuario.partnersHabilitados,
+    );
+    if (!cabecera) throw new NotFoundError('Comprobante no encontrado');
+
+    const renglones = await comprobantesRepository.renglones(idComprobante);
+    return { ...cabecera, renglones };
+  },
+
+  /**
+   * Alta de cabecera y renglones en una transaccion.
+   *
+   * Una cabecera sin renglones no significa nada —sus totales se calculan de
+   * ellos—, asi que no se admite cargarla sola y despues completarla: dos
+   * llamadas dejan comprobantes en cero cada vez que la segunda falla.
+   *
+   * Los totales NO se reciben: los suma la base a partir de los renglones
+   * (ver `comprobantesRepository.crear`).
+   */
+  async crear(
+    usuario: UsuarioAutenticado,
+    entrada: {
+      idPartner: string;
+      tipo: string;
+      letra: string;
+      puntoVenta: string;
+      numero: string;
+      fechaEmision?: string | undefined;
+      porcentajeDto: number;
+      idArchivo?: string | undefined;
+      renglones: readonly RenglonParaInsertar[];
+    },
+    contexto: Contexto,
+  ): Promise<{ idComprobante: string; etiqueta: string }> {
+    const etiqueta = etiquetaComprobante(entrada);
+
+    /* El numero repetido es el error mas frecuente de esta pantalla y no es
+       de campo: la clave es la combinacion (tipo, letra, punto de venta,
+       numero), asi que el mensaje nombra la etiqueta completa. */
+    if (await comprobantesRepository.numeracionTomada(entrada)) {
+      throw new ConflictError(`Ya existe el comprobante ${etiqueta}`);
+    }
+
+    const campos: CampoInvalido[] = [];
+
+    if (!(await comprobantesRepository.partnerUtilizable(entrada.idPartner, usuario.partnersHabilitados))) {
+      /* Inexistente y fuera de alcance dan el mismo error, a proposito. */
+      campos.push({
+        campo: 'idPartner',
+        codigo: 'invalido',
+        problema: 'el partner no existe o no esta disponible',
+      });
+    }
+
+    const existentes = await comprobantesRepository.productosExistentes(
+      entrada.renglones.map((r) => r.idProducto),
+    );
+    entrada.renglones.forEach((r, i) => {
+      if (!existentes.has(r.idProducto)) {
+        /* Ruta indexada: en una factura de veinte renglones, sin el indice el
+           panel sabe que algo esta mal y no sabe donde pintarlo. */
+        campos.push({
+          campo: `renglones.${i}.idProducto`,
+          codigo: 'invalido',
+          problema: 'el producto no existe',
+        });
+      }
+    });
+
+    if (entrada.idArchivo !== undefined) {
+      campos.push(...(await this.validarArchivo(entrada.idArchivo, null)));
+    }
+
+    if (campos.length > 0) {
+      throw new BadRequestError('Datos de entrada invalidos', campos);
+    }
+
+    let idComprobante: string;
+    try {
+      /* Cabecera y renglones en la misma transaccion: si el detalle falla, no
+         queda una cabecera en cero que alguien tenga que limpiar a mano. */
+      idComprobante = await withTransaction(async (cliente) => {
+        const id = await comprobantesRepository.crear(cliente, {
+          idPartner: entrada.idPartner,
+          idArchivo: entrada.idArchivo ?? null,
+          tipo: entrada.tipo,
+          letra: entrada.letra,
+          puntoVenta: entrada.puntoVenta,
+          numero: entrada.numero,
+          fechaEmision: entrada.fechaEmision ?? null,
+          porcentajeDto: entrada.porcentajeDto,
+          renglones: entrada.renglones,
+        });
+
+        await comprobantesRepository.insertarRenglones(cliente, id, entrada.renglones);
+        return id;
+      });
+    } catch (err) {
+      /* La verificacion de arriba no es una reserva: entre ese SELECT y este
+         INSERT otra sesion puede haber cargado el mismo numero. El indice
+         unico es la garantia real y aqui se traduce al mismo 409. */
+      if (esNumeracionDuplicada(err)) {
+        throw new ConflictError(`Ya existe el comprobante ${etiqueta}`);
+      }
+      throw err;
+    }
+
+    auditar({
+      accion: 'registro.creado',
+      idUsuario: usuario.idUsuario,
+      entidad: 'comprobantes',
+      idEntidad: idComprobante,
+      resultado: 'exito',
+      ip: contexto.ip,
+      requestId: contexto.requestId,
+      metadatos: {
+        etiqueta,
+        idPartner: entrada.idPartner,
+        renglones: entrada.renglones.length,
+        conArchivo: entrada.idArchivo !== undefined,
+      },
+    });
+
+    return { idComprobante, etiqueta };
+  },
+
+  /**
+   * Vincula o desvincula el PDF. Es el unico cambio posible sobre un
+   * comprobante ya cargado, y existe por dos casos reales: el PDF llego
+   * despues de los datos, o se subio el equivocado.
+   */
+  async vincularArchivo(
+    usuario: UsuarioAutenticado,
+    idComprobante: string,
+    entrada: { idArchivo: string | null; fechaActualizacion?: string | undefined },
+    contexto: Contexto,
+  ): Promise<ComprobanteDetalle> {
+    /* Alcance antes que nada: fuera de el, 404 y no se revela que existe. */
+    const antes = await comprobantesRepository.obtenerPorId(
+      idComprobante,
+      usuario.partnersHabilitados,
+    );
+    if (!antes) throw new NotFoundError('Comprobante no encontrado');
+
+    if (entrada.idArchivo !== null) {
+      const campos = await this.validarArchivo(entrada.idArchivo, idComprobante);
+      if (campos.length > 0) throw new BadRequestError('Datos de entrada invalidos', campos);
+    }
+
+    const aplicado = await comprobantesRepository.vincularArchivo(
+      idComprobante,
+      entrada.idArchivo,
+      entrada.fechaActualizacion,
+    );
+
+    if (!aplicado) {
+      throw new ConflictError(
+        'El comprobante fue modificado por otra persona. Recarga y volve a intentar.',
+      );
+    }
+
+    const despues = await this.obtener(usuario, idComprobante);
+
+    auditar({
+      accion: 'registro.modificado',
+      idUsuario: usuario.idUsuario,
+      entidad: 'comprobantes',
+      idEntidad: idComprobante,
+      resultado: 'exito',
+      ip: contexto.ip,
+      requestId: contexto.requestId,
+      metadatos: {
+        etiqueta: antes.etiqueta,
+        archivoDesde: antes.archivo?.idArchivo ?? null,
+        archivoHacia: entrada.idArchivo,
+      },
+    });
+
+    return despues;
+  },
+
+  /**
+   * Comprobaciones del archivo que se quiere vincular.
+   *
+   * `comprobantes.id_archivo` no tiene indice unico en la base, asi que el
+   * mismo PDF podria colgar de dos comprobantes y nada lo impediria: dos
+   * facturas distintas mostrarian el mismo documento. `exceptoComprobante`
+   * deja pasar el archivo que ya es de este comprobante, para que mandar el
+   * mismo valor dos veces no sea un error.
+   */
+  async validarArchivo(
+    idArchivo: string,
+    exceptoComprobante: string | null,
+  ): Promise<CampoInvalido[]> {
+    const estado = await comprobantesRepository.estadoArchivo(idArchivo);
+
+    if (!estado.existe) {
+      return [{ campo: 'idArchivo', codigo: 'invalido', problema: 'el archivo no existe' }];
+    }
+
+    if (
+      estado.idComprobanteVinculado !== null &&
+      estado.idComprobanteVinculado !== exceptoComprobante
+    ) {
+      return [
+        {
+          campo: 'idArchivo',
+          codigo: 'invalido',
+          problema: 'el archivo ya esta vinculado a otro comprobante',
+        },
+      ];
+    }
+
+    return [];
+  },
+};

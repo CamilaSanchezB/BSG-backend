@@ -8,6 +8,7 @@
 import type { PoolClient } from 'pg';
 
 import { query } from '../config/db.js';
+import { sqlEtiquetaComprobante } from './comprobantes.repository.js';
 
 export interface ArchivoSubido {
   idArchivo: string;
@@ -372,8 +373,7 @@ const CTE_VINCULOS = `
            NULL::text,
            c.id_comprobante,
            c.tipo::text,
-           c.tipo::text || ' ' || c.letra::text || ' ' ||
-             c.punto_venta || '-' || c.numero
+           ${sqlEtiquetaComprobante('c')}
       FROM comprobantes c
       JOIN archivos a ON a.id_archivo = c.id_archivo
   ),

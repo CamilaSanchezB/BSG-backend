@@ -1529,6 +1529,332 @@ La baja es lógica: `PATCH { "activo": false }`.
 
 ---
 
+## Comprobantes
+
+Permiso `comprobantes`: `lectura` para los dos GET, `escritura` para el POST
+y el PATCH. Alcance resuelto en el SQL, igual que tickets y partners: un
+`usuario_cliente` ve los comprobantes de su organización y nada más, y pedir
+el uuid de otro da **404**, no 403 — un 403 confirmaría que ese uuid existe.
+
+```
+GET   /comprobantes       listado paginado con filtros
+GET   /comprobantes/:id   detalle con renglones
+POST  /comprobantes       alta de cabecera y renglones en una llamada
+PATCH /comprobantes/:id   solo para vincular o desvincular el PDF
+```
+
+**Hoy ningún rol del seed le da este módulo a un `usuario_cliente`.** Sólo
+`administrador` y `administrativo` lo tienen, así que un usuario de cliente
+recibe **403** `NO_AUTORIZADO` en las cuatro rutas, antes de que el alcance
+entre en juego. El filtro de alcance está implementado y probado; lo que
+falta es la decisión de si ese rol debe ver sus propios comprobantes.
+Mientras no se otorgue, no hay pantalla de comprobantes para un usuario de
+cliente.
+
+### Tres formas que no son negociables
+
+**`puntoVenta` y `numero` son cadenas.** En la base son `varchar` con un CHECK
+de sólo dígitos, y los ceros de adelante son parte del número impreso:
+`"00000042"` pasado por `Number()` vuelve como `42`. Mismo criterio que
+`tickets.numero`.
+
+**Se normalizan al entrar.** El POST acepta `"7"` y `"99"` y guarda `"00007"`
+y `"00000099"`. No es cosmético: `comprobantes_numeracion_uq` es sobre el
+texto guardado, así que sin normalizar `"42"` y `"00000042"` serían dos
+facturas para la base y la misma para quien la carga. Lo que se lee después
+es siempre la forma de 5 y 8 dígitos.
+
+**Los cinco importes son números**, no cadenas: `totalSinIva`, `totalIva`,
+`porcentajeDto`, `total` y, en el renglón, también `cantidad` y
+`porcentajeIva`. Mismo tratamiento que `valorUm` en listas de precios.
+
+**`idPartner`, no `idCliente`.** `GET /partners` llama `idCliente` al mismo
+uuid porque es lo que espera `POST /tickets`. Acá no: un comprobante puede
+ser de un proveedor —una `OP`— y llamarlo «cliente» sería falso la mitad de
+las veces. Es el mismo uuid.
+
+### `etiqueta`
+
+Viene armada en el listado, en el detalle y en la respuesta del POST, con el
+formato que ya devolvía `GET /archivos`:
+
+```
+<tipo> <letra> <punto de venta a 5 dígitos>-<número a 8 dígitos>
+      →  "FC A 00001-00000042"
+```
+
+La expresión SQL está escrita una sola vez (`sqlEtiquetaComprobante`) y la
+usan este módulo y el explorador de archivos. Tenerla escrita dos veces es
+cómo se termina con dos formatos distintos en dos pantallas.
+
+### `GET /comprobantes`
+
+| param | tipo | default | notas |
+|---|---|---|---|
+| `pagina` | entero ≥ 1 | 1 | |
+| `porPagina` | entero 1–100 | 20 | |
+| `busqueda` | texto 1–100 | — | sobre `numero` **y** la razón social del partner |
+| `tipo` | el enum `tipo_comprobante` | — | |
+| `letra` | el enum `letra_comprobante` | — | |
+| `idPartner` | uuid | — | |
+| `desde` / `hasta` | `AAAA-MM-DD` | — | sobre `fecha_emision`, **`hasta` inclusivo** |
+| `conArchivo` | `true` \| `false` | — | `false` trae los que todavía no tienen PDF |
+
+`desde`/`hasta` van sobre `fecha_emision` y no sobre `fecha_creacion`: quien
+busca «las facturas de noviembre» quiere las emitidas en noviembre, no las
+cargadas en noviembre. `comprobantes_partner_idx` ya es
+`(id_partner, fecha_emision DESC)`, así que el filtro más usado sale del
+índice. `desde` posterior a `hasta` da **400**.
+
+```jsonc
+// 200
+{
+  "items": [
+    {
+      "idComprobante": "uuid",
+      "tipo": "FC",
+      "letra": "A",
+      "puntoVenta": "00001",
+      "numero": "00000042",
+      "etiqueta": "FC A 00001-00000042",
+      "partner": { "idPartner": "uuid", "nombre": "ACME Prueba S.A.", "codigo": "ACMEP" },
+      "fechaEmision": "2026-12-05",
+      "totalSinIva": 1000.00,
+      "totalIva": 210.00,
+      "porcentajeDto": 0,
+      "total": 1210.00,
+      "cantidadRenglones": 3,
+      "archivo": {
+        "idArchivo": "uuid",
+        "nombre": "factura-acme-42.pdf",
+        "mimeType": "application/pdf",
+        "tamanoBytes": 48213
+      },
+      "fechaCreacion": "2026-12-05T14:02:11.719Z",
+      "fechaActualizacion": "2026-12-05T14:02:11.719Z"
+    }
+  ],
+  "paginacion": { "pagina": 1, "porPagina": 20, "total": 1, "totalPaginas": 1 }
+}
+```
+
+`archivo` es `null` mientras no se haya subido el PDF. `mimeType` y
+`tamanoBytes` pueden ser `null`: las columnas lo admiten.
+
+Orden: `fecha_emision DESC`, a igual fecha `fecha_creacion DESC`, y a igual
+instante `id_comprobante DESC`. El tercer criterio no es decorativo:
+`fecha_creacion` toma su valor de `now()`, que es el instante de la
+**transacción**, así que dos comprobantes cargados en el mismo lote comparten
+`fecha_creacion` al microsegundo y sin un desempate final la paginación puede
+repetir o saltear filas.
+
+**`cantidadRenglones`, no los renglones.** Una factura de 200 renglones en un
+listado de 20 comprobantes son 4000 filas que nadie mira. El conteo sí viene:
+una cabecera sin renglones es un error de carga y hay que poder verlo desde
+el listado.
+
+### `GET /comprobantes/:id`
+
+Lo mismo que un item del listado, más `renglones[]`:
+
+```jsonc
+// 200
+{
+  "idComprobante": "uuid",
+  // ... todos los campos del listado ...
+  "renglones": [
+    {
+      "idDetalleComprobante": "uuid",
+      "producto": {
+        "idProducto": "uuid",
+        "codigo": "SRV-001",
+        "descripcion": "Hora de soporte",
+        "simboloUnidad": "h"
+      },
+      "cantidad": 4,
+      "totalSinIva": 1000.00,
+      "porcentajeIva": 21,
+      "totalIva": 210.00
+    }
+  ]
+}
+```
+
+- **404** si no existe o si está fuera del alcance del usuario.
+- **400** `uuid_invalido` si el `id` no es un UUID.
+- `simboloUnidad` es `unidades_medida.simbolo` del producto, para leer «4 h» y
+  no «4». Viaja plano porque es lo único que se muestra.
+
+**El renglón no tiene precio unitario, y eso es del esquema.**
+`detalle_comprobantes` guarda `cantidad` y `total_sin_iva`, que es el neto del
+renglón **entero**. El unitario se deriva dividiendo. Guardar las dos cosas
+deja dos verdades en cuanto hay un redondeo.
+
+**El orden de los renglones es estable pero no es el orden de carga.** Es
+`ORDER BY id_detalle_comprobante`, y ese id es un uuid aleatorio: dos lecturas
+de la misma factura los devuelven siempre igual, pero no necesariamente como
+se cargaron. `detalle_comprobantes` no tiene columna de orden y no se agregó
+una por iniciativa propia; si el orden de carga importa en pantalla, hace
+falta una columna `orden` y una migración. Está en *Pendientes*.
+
+### `POST /comprobantes`
+
+Cabecera y renglones en **una** llamada, en una transacción.
+
+```jsonc
+{
+  "idPartner": "uuid",
+  "tipo": "FC",                 // enum tipo_comprobante
+  "letra": "A",                 // enum letra_comprobante
+  "puntoVenta": "00001",        // 1-5 dígitos, se normaliza a 5
+  "numero": "00000042",         // 1-8 dígitos, se normaliza a 8
+  "fechaEmision": "2026-12-05", // opcional; sin él, CURRENT_DATE
+  "porcentajeDto": 0,           // opcional, 0-100; default 0
+  "idArchivo": "uuid",          // opcional: el PDF, ya subido con POST /archivos
+  "renglones": [
+    { "idProducto": "uuid", "cantidad": 4, "totalSinIva": 1000.00, "porcentajeIva": 21 }
+  ]
+}
+```
+
+```jsonc
+// 201 + Location: /api/v1/comprobantes/<id>
+{ "idComprobante": "uuid", "etiqueta": "FC A 00001-00000042" }
+```
+
+**Una sola llamada.** Una cabecera sin renglones no significa nada: sus
+totales se calculan de ellos. Dos llamadas dejarían comprobantes en cero cada
+vez que la segunda falla, y alguien tendría que limpiarlos a mano.
+
+**Los totales de la cabecera no se mandan: los suma el backend.** Mandarlos
+da **400** `campo_no_permitido`. Si llegaran y la suma no coincidiera con los
+renglones, habría dos verdades sobre cuánto sale el comprobante.
+
+La suma se hace **en SQL, sobre `numeric`**, repitiendo exactamente la
+aritmética de las columnas generadas: se redondea el neto de cada renglón a
+dos decimales, se calcula su IVA con `round(neto * iva / 100, 2)` y recién
+después se suman. Hecha en coma flotante, la misma cuenta puede dar un
+centésimo de diferencia contra `sum(detalle.total_iva)` y entonces la cabecera
+y el detalle de la misma factura no cierran. Un renglón de `33.33` al `10,5 %`
+da `3.50` en los dos lados.
+
+Recién creado, `fechaCreacion` y `fechaActualizacion` son iguales.
+
+| situación | respuesta |
+|---|---|
+| `(tipo, letra, puntoVenta, numero)` ya existe | **409**, con la etiqueta en el `mensaje` |
+| `idPartner` inexistente o fuera de alcance | **400** `invalido` en `idPartner` |
+| `idProducto` inexistente | **400** `invalido` en `renglones.<i>.idProducto` |
+| `renglones` ausente | **400** `requerido` |
+| `renglones: []` | **400** `min_valor` con `minimo: 1` |
+| más de 500 renglones | **400** `max_valor` |
+| `cantidad` ≤ 0 | **400** `min_valor` (CHECK `dc_cantidad_chk`) |
+| `porcentajeIva` fuera de 0–100 | **400** `min_valor` / `max_valor` |
+| `porcentajeDto` fuera de 0–100 | **400** (CHECK `comprobantes_dto_chk`) |
+| `puntoVenta` o `numero` con algo que no sea dígito | **400** `formato_invalido` |
+| `fechaEmision` que no sea `AAAA-MM-DD` | **400** `formato_invalido` |
+| `idArchivo` inexistente, o ya vinculado a otro comprobante | **400** `invalido` en `idArchivo` |
+
+Los errores de renglón vienen con la **ruta indexada**
+(`renglones.0.cantidad`, `renglones.1.idProducto`). Sin el índice, en una
+factura de veinte renglones el panel sabe que algo está mal y no sabe dónde
+pintarlo.
+
+Ojo con `renglones: []`: da `min_valor` con `minimo: 1`, no `requerido`. Un
+array vacío no es un campo ausente, y el mapeo de códigos es el mismo que
+usan los otros ocho módulos. `requerido` queda para cuando `renglones` no
+viene.
+
+El 409 se verifica antes del INSERT **y** se vuelve a traducir si el índice
+único salta: entre el SELECT y el INSERT otra sesión puede cargar el mismo
+número, y `comprobantes_numeracion_uq` es la garantía real. Los dos caminos
+dan el mismo 409 con la misma etiqueta en el mensaje.
+
+La numeración es única por `(tipo, letra, puntoVenta, numero)`, no por número
+suelto: `FC B 00007-00000099` y `NC B 00007-00000099` son dos comprobantes
+distintos y los dos se aceptan.
+
+**La letra no se valida contra el tipo ni contra la condición de IVA del
+partner.** La base tiene los dos enums por separado, sin CHECK cruzado. Es la
+misma deuda que partner ↔ lista de precios, y conviene cerrarla con una tabla
+de combinaciones válidas, no con condicionales desperdigados.
+
+**El producto tampoco se valida contra `venta` / `compra`.** Para saber cuál
+de las dos marcas exigir hay que saber si el comprobante es de venta o de
+compra, y eso **no está guardado en ninguna columna** (ver *Pendientes*). Hoy
+sólo se valida que el producto exista.
+
+### `PATCH /comprobantes/:id`
+
+Un solo campo: `idArchivo`.
+
+```jsonc
+{ "idArchivo": "uuid", "fechaActualizacion": "2026-12-05T14:02:11.719Z" }
+```
+
+- `idArchivo: null` **desvincula** sin borrar el archivo: la FK es
+  `ON DELETE SET NULL` y el archivo sigue en el explorador.
+- `idArchivo` es **obligatorio** en el cuerpo; omitirlo da **400**
+  `requerido`.
+- Devuelve **200** con el comprobante completo, renglones incluidos, igual
+  que el PATCH de listas de precios.
+- `fechaActualizacion` es el testigo de concurrencia, con **409** si llega
+  viejo. Mismo mecanismo que los otros módulos; si no se manda, no se
+  controla.
+- Mandar el `idArchivo` que ya tiene no es un error.
+- Un `idArchivo` que ya cuelga de **otro** comprobante da **400**.
+  `comprobantes.id_archivo` no es único en la base, así que esto se impide
+  acá: sin el control, dos facturas distintas mostrarían el mismo PDF.
+- Cualquier otro campo: **400** `campo_no_permitido`.
+
+Existe para dos casos reales: el PDF llegó después de cargar los datos, o se
+subió el equivocado.
+
+### Lo que a propósito no se puede hacer
+
+**No hay `DELETE /comprobantes/:id`.** `detalle_comprobantes` cuelga con
+`ON DELETE CASCADE`, así que borrar la cabecera se lleva los renglones sin
+preguntar. Y un comprobante es el registro de algo que ya pasó: si se emitió
+mal, lo que corrige la plata emitida es otro comprobante. Para eso existen
+`NC`, `NCE` y `ND` en el enum.
+
+**No hay baja lógica tampoco.** `comprobantes` no tiene columna `activo`, a
+diferencia de partners, productos y listas de precios, y no se agregó: un
+comprobante dado de baja es exactamente lo que una nota de crédito expresa
+bien y una bandera expresa mal.
+
+**No se editan el tipo, la letra, la numeración, el partner, la fecha ni los
+renglones.** Un comprobante emitido es un documento, no una fila que se
+corrige; si se pudiera editar, el PDF adjunto y los datos dejarían de decir
+lo mismo y no habría forma de saber cuál de los dos vale.
+
+La consecuencia honesta: **un comprobante cargado con un error de tipeo queda
+así**. Con `NC`/`ND` se arregla el importe, pero no un número de factura mal
+escrito, y hoy la única salida es un UPDATE a mano en la base. Si en
+producción pasa seguido, el camino no es abrir el PATCH: es un `DELETE`
+restringido a comprobantes creados hace menos de N minutos y sin archivo
+vinculado, auditado. No se escribe antes de que haga falta.
+
+### El descuento de cabecera no entra en el total
+
+`comprobantes.total` es una columna generada como `total_sin_iva + total_iva`,
+así que **`porcentaje_dto` queda afuera de la cuenta**. Eso es lo que hay en
+el esquema y la API lo refleja tal cual: devuelve los dos valores y no inventa
+una tercera lectura.
+
+La interpretación que sostiene esa columna es que **los renglones vienen ya
+netos de descuento y `porcentajeDto` es informativo** — es el único sentido en
+que la columna generada es correcta. El panel asume lo mismo y lo avisa en
+pantalla cuando el descuento es mayor a cero.
+
+Si la intención del negocio es la otra —que el descuento se aplique sobre el
+total—, entonces la columna generada está incompleta y hay que cambiarla con
+una migración; no es algo que se arregle en la capa de API, porque el valor lo
+calcula la base. **Es una decisión de negocio que sigue abierta**, y está en
+*Pendientes*.
+
+---
+
 ## `GET /health`
 
 **200** `{"estado":"ok"}` · **503** `{"estado":"degradado"}` si la base no
@@ -1679,13 +2005,38 @@ Para que el frontend no los asuma disponibles:
 - **Coherencia partner ↔ lista**: nada impide asignarle a un partner
   `cliente` una lista de clasificación `proveedor`. Decisión del usuario de no
   validarlo por ahora; queda como deuda.
-- Módulo `comprobantes`: permisos resueltos, rutas no implementadas. El
-  explorador ya resuelve la rama `comprobantes/<tipo>` del árbol, así que se
-  va a poblar sola en cuanto ese módulo exista.
+- **`comprobantes` para un `usuario_cliente`**: ningún rol del seed le da el
+  módulo, así que hoy recibe 403 en las cuatro rutas. El filtro de alcance
+  está implementado; falta decidir si ese rol debe ver sus propios
+  comprobantes y otorgar el permiso.
+- **Dirección del comprobante (venta o compra): no está guardada.**
+  `comprobantes` apunta a `partners` y ninguna columna dice hacia qué lado
+  suma; se deduce del tipo (una `OP` es de compra) y de la clasificación del
+  partner. Por eso el POST no valida el producto contra `venta`/`compra`. Si
+  hace falta reportar compras y ventas por separado, conviene resolverlo con
+  una tabla de tipos de comprobante —qué letras admite cada uno, hacia qué
+  lado suma— antes de que el panel empiece a deducirlo por su cuenta.
+- **El descuento de cabecera no entra en `comprobantes.total`**, que es
+  `total_sin_iva + total_iva`. La API devuelve lo que calcula la base. Si el
+  negocio quiere que el descuento afecte al total, es una migración de la
+  columna generada, no un cambio de API. Decisión abierta.
+- **La numeración la escribe la persona.** No hay secuencia por punto de
+  venta: el POST recibe el número y el único control es el índice único, que
+  avisa con un 409. Si la emisión pasa a ser automática, el alta debería
+  poder pedir el siguiente número en vez de recibirlo.
+- **Nada de esto es facturación electrónica.** No hay CAE, ni vencimiento de
+  CAE, ni estado de autorización: el sistema **registra** comprobantes, no los
+  emite ante ARCA. Si eso entra en el alcance son columnas nuevas y un estado
+  por comprobante, y entonces el «no se edita» hay que revisarlo entero.
+- **El orden de carga de los renglones no se puede reconstruir.**
+  `detalle_comprobantes` no tiene columna de orden, así que el detalle los
+  devuelve por `id_detalle_comprobante`: estable entre lecturas, pero no es el
+  orden en que se cargaron. Si importa en pantalla, hace falta una columna
+  `orden` y una migración.
 - **Miniaturas** (`GET /archivos/:id?miniatura=true`): no implementado.
   Mostrar veinte imágenes en la grilla del explorador baja veinte archivos
   completos. No es urgente mientras sean capturas chicas.
 - Responden hoy: `auth` (incluidas las invitaciones), `tickets` (completo),
   `partners` (listado + detalle), `agentes` (listado), `usuarios` (completo),
   `roles`, `archivos` (subida, descarga y explorador), `productos`,
-  `unidades` y `listas-precios`.
+  `unidades`, `listas-precios` y `comprobantes`.

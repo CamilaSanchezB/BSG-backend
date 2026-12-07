@@ -1,0 +1,524 @@
+/**
+ * Capa de datos de comprobantes.
+ *
+ * Mismo criterio que tickets, partners y archivos: el filtro de alcance va
+ * DENTRO del SQL (ISO 27001 A.8.3). Un `usuario_cliente` ve los comprobantes
+ * de su organizacion y nada mas, y pedir el uuid de otro devuelve null para
+ * que el servicio responda 404 y no confirme que ese uuid existe.
+ *
+ * Dos cosas que se resuelven aqui y no en el servicio, a proposito:
+ *
+ *   * Los totales de la cabecera se suman en SQL, con `numeric`, no en
+ *     JavaScript. La cuenta es la misma que la columna generada
+ *     `detalle_comprobantes.total_iva` —redondeo de dos decimales renglon
+ *     por renglon y recien despues la suma—, asi que la cabecera y el detalle
+ *     no pueden discrepar por un centesimo de coma flotante.
+ *   * La etiqueta se arma en SQL, con `lpad`, y la expresion esta compartida
+ *     con el explorador de archivos (`sqlEtiquetaComprobante`). Es el formato
+ *     canonico que `GET /archivos` ya devolvia; tenerlo escrito dos veces es
+ *     como se termina con dos formatos distintos en dos pantallas.
+ */
+import type { PoolClient } from 'pg';
+
+import { query } from '../config/db.js';
+
+/**
+ * Expresion SQL de la etiqueta: `FC A 00001-00000042`.
+ *
+ * `lpad` y no el valor crudo porque la columna admite de 1 a 8 digitos: una
+ * fila cargada a mano con "42" tiene que mostrarse igual que una cargada por
+ * la API, que normaliza al entrar.
+ *
+ * `alias` es siempre una constante del codigo, nunca entrada del usuario.
+ */
+export function sqlEtiquetaComprobante(alias: string): string {
+  return (
+    `${alias}.tipo::text || ' ' || ${alias}.letra::text || ' ' || ` +
+    `lpad(${alias}.punto_venta, 5, '0') || '-' || lpad(${alias}.numero, 8, '0')`
+  );
+}
+
+/** La misma etiqueta, para los mensajes que se arman antes de tocar la base. */
+export function etiquetaComprobante(c: {
+  tipo: string;
+  letra: string;
+  puntoVenta: string;
+  numero: string;
+}): string {
+  return `${c.tipo} ${c.letra} ${c.puntoVenta.padStart(5, '0')}-${c.numero.padStart(8, '0')}`;
+}
+
+export interface PartnerDeComprobante {
+  /** El mismo uuid que `GET /partners` devuelve como `idCliente`. */
+  idPartner: string;
+  nombre: string;
+  codigo: string;
+}
+
+export interface ArchivoDeComprobante {
+  idArchivo: string;
+  nombre: string;
+  mimeType: string | null;
+  tamanoBytes: number | null;
+}
+
+export interface Comprobante {
+  idComprobante: string;
+  tipo: string;
+  letra: string;
+  /** Cadena: los ceros de adelante son parte del numero impreso. */
+  puntoVenta: string;
+  numero: string;
+  etiqueta: string;
+  partner: PartnerDeComprobante;
+  fechaEmision: string;
+  totalSinIva: number;
+  totalIva: number;
+  porcentajeDto: number;
+  /** Columna generada: `total_sin_iva + total_iva`. */
+  total: number;
+  /** Una cabecera sin renglones es un error de carga; se ve desde el listado. */
+  cantidadRenglones: number;
+  archivo: ArchivoDeComprobante | null;
+  fechaCreacion: string;
+  fechaActualizacion: string;
+}
+
+export interface RenglonComprobante {
+  idDetalleComprobante: string;
+  producto: {
+    idProducto: string;
+    codigo: string;
+    descripcion: string;
+    /** `unidades_medida.simbolo`, para leer "4 h" y no "4". */
+    simboloUnidad: string;
+  };
+  cantidad: number;
+  totalSinIva: number;
+  porcentajeIva: number;
+  /** Columna generada: `round(total_sin_iva * porcentaje_iva / 100, 2)`. */
+  totalIva: number;
+}
+
+export interface ComprobanteDetalle extends Comprobante {
+  renglones: RenglonComprobante[];
+}
+
+export interface FiltroComprobantes {
+  /** Vacio = usuario interno, sin restriccion de alcance. */
+  partnersHabilitados: string[];
+  busqueda?: string | undefined;
+  tipo?: string | undefined;
+  letra?: string | undefined;
+  idPartner?: string | undefined;
+  desde?: string | undefined;
+  hasta?: string | undefined;
+  conArchivo?: boolean | undefined;
+  limite: number;
+  desplazamiento: number;
+}
+
+export interface RenglonParaInsertar {
+  idProducto: string;
+  cantidad: number;
+  totalSinIva: number;
+  porcentajeIva: number;
+}
+
+function escaparLike(texto: string): string {
+  return texto.replace(/([\\%_])/g, '\\$1');
+}
+
+interface FilaComprobante {
+  id_comprobante: string;
+  tipo: string;
+  letra: string;
+  punto_venta: string;
+  numero: string;
+  etiqueta: string;
+  id_partner: string;
+  razon_social: string;
+  partner_codigo: string;
+  fecha_emision: string;
+  total_sin_iva: string;
+  total_iva: string;
+  porcentaje_dto: string;
+  total: string;
+  cantidad_renglones: string;
+  id_archivo: string | null;
+  archivo_nombre: string | null;
+  archivo_mime_type: string | null;
+  archivo_tamano_bytes: string | null;
+  fecha_creacion: Date;
+  fecha_actualizacion: Date;
+}
+
+/*
+ * `fecha_emision` sale como texto y no como `date`.
+ *
+ * El driver convierte un `date` a un `Date` de JavaScript a medianoche LOCAL
+ * del proceso: serializado despues a ISO, un comprobante del 5 puede salir
+ * como el 4 segun la zona del servidor. El panel lo quiere como AAAA-MM-DD,
+ * que es exactamente lo que guarda la columna.
+ */
+const SELECT_COMPROBANTE = `
+              c.id_comprobante,
+              c.tipo::text  AS tipo,
+              c.letra::text AS letra,
+              c.punto_venta,
+              c.numero,
+              ${sqlEtiquetaComprobante('c')} AS etiqueta,
+              p.id_partner,
+              p.razon_social,
+              p.codigo AS partner_codigo,
+              to_char(c.fecha_emision, 'YYYY-MM-DD') AS fecha_emision,
+              c.total_sin_iva, c.total_iva, c.porcentaje_dto, c.total,
+              (SELECT count(*) FROM detalle_comprobantes dc
+                WHERE dc.id_comprobante = c.id_comprobante) AS cantidad_renglones,
+              a.id_archivo,
+              a.nombre      AS archivo_nombre,
+              a.mime_type   AS archivo_mime_type,
+              a.tamano_bytes AS archivo_tamano_bytes,
+              c.fecha_creacion,
+              date_trunc('milliseconds', c.fecha_actualizacion) AS fecha_actualizacion`;
+
+const FROM_COMPROBANTE = `
+         FROM comprobantes c
+         JOIN partners p        ON p.id_partner = c.id_partner
+         LEFT JOIN archivos a   ON a.id_archivo = c.id_archivo`;
+
+function mapear(f: FilaComprobante): Comprobante {
+  return {
+    idComprobante: f.id_comprobante,
+    tipo: f.tipo,
+    letra: f.letra,
+    puntoVenta: f.punto_venta,
+    numero: f.numero,
+    etiqueta: f.etiqueta,
+    partner: {
+      idPartner: f.id_partner,
+      nombre: f.razon_social,
+      codigo: f.partner_codigo,
+    },
+    fechaEmision: f.fecha_emision,
+    /* numeric llega como string del driver: se convierte explicitamente, igual
+       que `valorUm` en listas de precios. */
+    totalSinIva: Number(f.total_sin_iva),
+    totalIva: Number(f.total_iva),
+    porcentajeDto: Number(f.porcentaje_dto),
+    total: Number(f.total),
+    cantidadRenglones: Number(f.cantidad_renglones),
+    archivo:
+      f.id_archivo && f.archivo_nombre
+        ? {
+            idArchivo: f.id_archivo,
+            nombre: f.archivo_nombre,
+            mimeType: f.archivo_mime_type,
+            tamanoBytes:
+              f.archivo_tamano_bytes === null ? null : Number(f.archivo_tamano_bytes),
+          }
+        : null,
+    fechaCreacion: f.fecha_creacion.toISOString(),
+    fechaActualizacion: f.fecha_actualizacion.toISOString(),
+  };
+}
+
+export const comprobantesRepository = {
+  /**
+   * Listado paginado.
+   *
+   * El orden es `fecha_emision DESC, fecha_creacion DESC, id_comprobante
+   * DESC`. Los dos primeros los pidio el panel; el tercero hace falta porque
+   * `fecha_creacion` toma su valor de `now()`, que es el instante de la
+   * TRANSACCION: dos comprobantes cargados en el mismo lote comparten
+   * `fecha_creacion` al microsegundo y sin un desempate final la paginacion
+   * puede repetir o saltear filas.
+   */
+  async listar(filtro: FiltroComprobantes): Promise<{ total: number; items: Comprobante[] }> {
+    const alcance = filtro.partnersHabilitados.length > 0 ? filtro.partnersHabilitados : null;
+    const patron = filtro.busqueda ? `%${escaparLike(filtro.busqueda)}%` : null;
+
+    const { rows } = await query<FilaComprobante & { total_filas: string }>(
+      `SELECT count(*) OVER () AS total_filas,${SELECT_COMPROBANTE}
+       ${FROM_COMPROBANTE}
+        WHERE ($1::uuid[] IS NULL OR c.id_partner = ANY($1::uuid[]))
+          AND ($2::text IS NULL
+               OR c.numero      ILIKE $2 ESCAPE '\\'
+               OR p.razon_social ILIKE $2 ESCAPE '\\')
+          AND ($3::text IS NULL OR c.tipo::text  = $3)
+          AND ($4::text IS NULL OR c.letra::text = $4)
+          AND ($5::uuid IS NULL OR c.id_partner = $5::uuid)
+          AND ($6::date IS NULL OR c.fecha_emision >= $6::date)
+          AND ($7::date IS NULL OR c.fecha_emision <= $7::date)
+          AND ($8::boolean IS NULL OR (c.id_archivo IS NOT NULL) = $8::boolean)
+        ORDER BY c.fecha_emision DESC, c.fecha_creacion DESC, c.id_comprobante DESC
+        LIMIT $9 OFFSET $10`,
+      [
+        alcance,
+        patron,
+        filtro.tipo ?? null,
+        filtro.letra ?? null,
+        filtro.idPartner ?? null,
+        filtro.desde ?? null,
+        filtro.hasta ?? null,
+        filtro.conArchivo ?? null,
+        filtro.limite,
+        filtro.desplazamiento,
+      ],
+    );
+
+    return {
+      total: rows[0] ? Number(rows[0].total_filas) : 0,
+      items: rows.map(mapear),
+    };
+  },
+
+  /** Devuelve null tanto si no existe como si esta fuera del alcance. */
+  async obtenerPorId(
+    idComprobante: string,
+    partnersHabilitados: string[],
+  ): Promise<Comprobante | null> {
+    const alcance = partnersHabilitados.length > 0 ? partnersHabilitados : null;
+
+    const { rows } = await query<FilaComprobante>(
+      `SELECT ${SELECT_COMPROBANTE}
+       ${FROM_COMPROBANTE}
+        WHERE c.id_comprobante = $1
+          AND ($2::uuid[] IS NULL OR c.id_partner = ANY($2::uuid[]))`,
+      [idComprobante, alcance],
+    );
+
+    const f = rows[0];
+    return f ? mapear(f) : null;
+  },
+
+  /**
+   * Renglones de un comprobante.
+   *
+   * `ORDER BY id_detalle_comprobante`: `detalle_comprobantes` no tiene columna
+   * de orden, asi que esto es lo unico determinista que hay. NO es el orden de
+   * carga —el id es un uuid aleatorio—, pero dos lecturas de la misma factura
+   * los muestran siempre igual. El orden de carga necesitaria una columna
+   * nueva; esta anotado como pendiente en el contrato.
+   *
+   * El alcance se valida antes, al leer la cabecera: aqui ya se sabe que el
+   * comprobante es visible para quien pregunta.
+   */
+  async renglones(idComprobante: string): Promise<RenglonComprobante[]> {
+    const { rows } = await query<{
+      id_detalle_comprobante: string;
+      id_producto: string;
+      codigo: string;
+      descripcion: string;
+      simbolo: string;
+      cantidad: string;
+      total_sin_iva: string;
+      porcentaje_iva: string;
+      total_iva: string;
+    }>(
+      `SELECT dc.id_detalle_comprobante,
+              pr.id_producto, pr.codigo, pr.descripcion,
+              um.simbolo,
+              dc.cantidad, dc.total_sin_iva, dc.porcentaje_iva, dc.total_iva
+         FROM detalle_comprobantes dc
+         JOIN productos pr       ON pr.id_producto = dc.id_producto
+         JOIN unidades_medida um ON um.id_unidad_medida = pr.id_unidad_medida
+        WHERE dc.id_comprobante = $1
+        ORDER BY dc.id_detalle_comprobante`,
+      [idComprobante],
+    );
+
+    return rows.map((f) => ({
+      idDetalleComprobante: f.id_detalle_comprobante,
+      producto: {
+        idProducto: f.id_producto,
+        codigo: f.codigo,
+        descripcion: f.descripcion,
+        simboloUnidad: f.simbolo,
+      },
+      cantidad: Number(f.cantidad),
+      totalSinIva: Number(f.total_sin_iva),
+      porcentajeIva: Number(f.porcentaje_iva),
+      totalIva: Number(f.total_iva),
+    }));
+  },
+
+  /** `comprobantes_numeracion_uq` es sobre (tipo, letra, punto_venta, numero). */
+  async numeracionTomada(clave: {
+    tipo: string;
+    letra: string;
+    puntoVenta: string;
+    numero: string;
+  }): Promise<boolean> {
+    const { rowCount } = await query(
+      `SELECT 1 FROM comprobantes
+        WHERE tipo  = $1::tipo_comprobante
+          AND letra = $2::letra_comprobante
+          AND punto_venta = $3
+          AND numero      = $4`,
+      [clave.tipo, clave.letra, clave.puntoVenta, clave.numero],
+    );
+    return (rowCount ?? 0) > 0;
+  },
+
+  /**
+   * El partner existe Y esta dentro del alcance de quien pregunta.
+   *
+   * Las dos condiciones en la misma consulta y una sola respuesta para las
+   * dos: distinguirlas le diria a un usuario de cliente que cierto uuid
+   * existe en otra organizacion.
+   */
+  async partnerUtilizable(idPartner: string, partnersHabilitados: string[]): Promise<boolean> {
+    const alcance = partnersHabilitados.length > 0 ? partnersHabilitados : null;
+
+    const { rowCount } = await query(
+      `SELECT 1 FROM partners
+        WHERE id_partner = $1
+          AND ($2::uuid[] IS NULL OR id_partner = ANY($2::uuid[]))`,
+      [idPartner, alcance],
+    );
+    return (rowCount ?? 0) > 0;
+  },
+
+  /** De los ids pedidos, los que existen. El servicio deduce los que faltan. */
+  async productosExistentes(idProductos: readonly string[]): Promise<Set<string>> {
+    if (idProductos.length === 0) return new Set();
+
+    const { rows } = await query<{ id_producto: string }>(
+      `SELECT id_producto FROM productos WHERE id_producto = ANY($1::uuid[])`,
+      [[...new Set(idProductos)]],
+    );
+    return new Set(rows.map((f) => f.id_producto));
+  },
+
+  /**
+   * Estado de un archivo que se quiere vincular.
+   *
+   * `comprobantes.id_archivo` NO es unico en la base (el indice
+   * `comprobantes_archivo_idx` es comun), asi que que un PDF cuelgue de dos
+   * comprobantes es algo que hay que impedir aqui: el esquema no lo impide.
+   */
+  async estadoArchivo(
+    idArchivo: string,
+  ): Promise<{ existe: boolean; idComprobanteVinculado: string | null }> {
+    const { rows } = await query<{ id_comprobante: string | null }>(
+      `SELECT (SELECT c.id_comprobante FROM comprobantes c
+                WHERE c.id_archivo = a.id_archivo
+                LIMIT 1) AS id_comprobante
+         FROM archivos a
+        WHERE a.id_archivo = $1`,
+      [idArchivo],
+    );
+
+    const f = rows[0];
+    if (!f) return { existe: false, idComprobanteVinculado: null };
+    return { existe: true, idComprobanteVinculado: f.id_comprobante };
+  },
+
+  /**
+   * Inserta la cabecera con los totales ya sumados de los renglones.
+   *
+   * La suma va en SQL sobre `numeric` y repite la aritmetica de las columnas
+   * generadas: se redondea el neto de cada renglon a dos decimales, se
+   * calcula su IVA con `round(neto * iva / 100, 2)` y recien despues se
+   * suman. Hecha en JavaScript, la misma cuenta con coma flotante puede dar
+   * un centesimo de diferencia contra `sum(detalle.total_iva)`, y entonces la
+   * cabecera y el detalle de la misma factura no cierran.
+   *
+   * La normalizacion de la numeracion (`lpad`) tambien va aqui, por las filas
+   * que entren por otro camino que la API.
+   */
+  async crear(
+    cliente: PoolClient,
+    datos: {
+      idPartner: string;
+      idArchivo: string | null;
+      tipo: string;
+      letra: string;
+      puntoVenta: string;
+      numero: string;
+      fechaEmision: string | null;
+      porcentajeDto: number;
+      renglones: readonly RenglonParaInsertar[];
+    },
+  ): Promise<string> {
+    const { rows } = await cliente.query<{ id_comprobante: string }>(
+      `INSERT INTO comprobantes
+              (id_partner, id_archivo, tipo, letra, punto_venta, numero,
+               fecha_emision, porcentaje_dto, total_sin_iva, total_iva)
+       SELECT $1::uuid, $2::uuid,
+              $3::tipo_comprobante, $4::letra_comprobante,
+              lpad($5::text, 5, '0'), lpad($6::text, 8, '0'),
+              coalesce($7::date, CURRENT_DATE),
+              $8::numeric,
+              coalesce(sum(round(r.neto, 2)), 0),
+              coalesce(sum(round(round(r.neto, 2) * r.iva / 100, 2)), 0)
+         FROM unnest($9::numeric[], $10::numeric[]) AS r(neto, iva)
+       RETURNING id_comprobante`,
+      [
+        datos.idPartner,
+        datos.idArchivo,
+        datos.tipo,
+        datos.letra,
+        datos.puntoVenta,
+        datos.numero,
+        datos.fechaEmision,
+        datos.porcentajeDto,
+        datos.renglones.map((r) => r.totalSinIva),
+        datos.renglones.map((r) => r.porcentajeIva),
+      ],
+    );
+
+    const f = rows[0];
+    if (!f) throw new Error('INSERT de comprobante no devolvio fila');
+    return f.id_comprobante;
+  },
+
+  /** Los renglones, en un solo INSERT dentro de la misma transaccion. */
+  async insertarRenglones(
+    cliente: PoolClient,
+    idComprobante: string,
+    renglones: readonly RenglonParaInsertar[],
+  ): Promise<number> {
+    const { rowCount } = await cliente.query(
+      `INSERT INTO detalle_comprobantes
+              (id_comprobante, id_producto, cantidad, total_sin_iva, porcentaje_iva)
+       SELECT $1::uuid, r.id_producto, r.cantidad, round(r.neto, 2), r.iva
+         FROM unnest($2::uuid[], $3::numeric[], $4::numeric[], $5::numeric[])
+                AS r(id_producto, cantidad, neto, iva)`,
+      [
+        idComprobante,
+        renglones.map((r) => r.idProducto),
+        renglones.map((r) => r.cantidad),
+        renglones.map((r) => r.totalSinIva),
+        renglones.map((r) => r.porcentajeIva),
+      ],
+    );
+    return rowCount ?? 0;
+  },
+
+  /**
+   * Vincula o desvincula el PDF. Devuelve false si el testigo de concurrencia
+   * no coincide.
+   *
+   * Es el unico UPDATE del modulo, y toca una sola columna: lo fiscal no se
+   * edita. `fecha_actualizacion` la pone el trigger
+   * `comprobantes_set_fecha_actualizacion`.
+   */
+  async vincularArchivo(
+    idComprobante: string,
+    idArchivo: string | null,
+    fechaActualizacionEsperada?: string | undefined,
+  ): Promise<boolean> {
+    const { rowCount } = await query(
+      `UPDATE comprobantes
+          SET id_archivo = $2::uuid
+        WHERE id_comprobante = $1
+          AND ($3::timestamptz IS NULL
+               OR date_trunc('milliseconds', fecha_actualizacion)
+                  = date_trunc('milliseconds', $3::timestamptz))`,
+      [idComprobante, idArchivo, fechaActualizacionEsperada ?? null],
+    );
+    return (rowCount ?? 0) > 0;
+  },
+};
