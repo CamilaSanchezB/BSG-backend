@@ -1203,6 +1203,137 @@ error de base crudo.
 
 ---
 
+## Listas de precios
+
+Permiso `precios`. **Sin el detalle**: la grilla de precios por producto no
+está implementada todavía.
+
+### "Copiar de…" es una DERIVACIÓN, no una copia suelta
+
+Decisión del usuario, y condiciona toda la pantalla: una lista creada a partir
+de otra **queda relacionada con ella de forma permanente**.
+
+- Si cambian los valores de la lista base, **cambian los de la derivada**.
+- La derivada puede tener sus propias filas para los productos que
+  sobreescriba; los que no toque siguen resolviéndose desde la base.
+- `valorUm` es el **factor** que se aplica sobre los precios heredados.
+
+Consecuencias que la UI tiene que reflejar:
+
+- la ficha muestra permanentemente de qué lista deriva y con qué factor;
+- **cambiar el factor cambia todos los precios heredados de una sola vez** —
+  conviene advertirlo antes de guardar;
+- una lista que es base de otras **no se puede dar de baja** (409).
+
+`id_lista_base` sigue siendo `ON DELETE RESTRICT`, que es lo correcto para un
+vínculo permanente: borrar la base dejaría a las hijas sin de dónde resolver.
+
+**La resolución de precios en sí no existe todavía.** Lo que está es la
+estructura, para que cuando se construya la grilla no haya que inferir la
+semántica ni migrar datos.
+
+### `GET /listas-precios`
+
+| param | tipo | default | notas |
+|---|---|---|---|
+| `pagina` | entero ≥ 1 | 1 | |
+| `porPagina` | entero 1–100 | 20 | |
+| `busqueda` | texto 1–100 | — | sobre código **y** descripción |
+| `clasificacion` | `cliente` \| `proveedor` | — | |
+| `activo` | `true` \| `false` | — | sin filtro muestra activas e inactivas |
+
+```jsonc
+// 200
+{
+  "items": [
+    {
+      "idListaPrecio": "uuid",
+      "codigo": "MAY2026",
+      "descripcion": "Mayorista 2026",
+      "clasificacion": "cliente",      // cliente = venta, proveedor = compra
+      "activo": true,
+      "valorUm": 1.15,                 // factor sobre la base; null sin base
+      "cantidadProductos": 0,          // productos con precio propio en ESTA lista
+      "cantidadHijas": 0,              // listas que derivan de esta
+      "listaBase": { "idListaPrecio": "uuid", "codigo": "BASE" },  // o null
+      "fechaCreacion": "2026-12-07T03:00:00.000Z",
+      "fechaActualizacion": "2026-12-07T03:00:00.000Z"
+    }
+  ],
+  "paginacion": { "pagina": 1, "porPagina": 20, "total": 1, "totalPaginas": 1 }
+}
+```
+
+`valorUm` llega como **número**, no como `"1.15"`: `numeric` sale del driver
+como string y se convierte explícitamente.
+
+**`cantidadHijas`** es lo que decide si la UI puede ofrecer la baja. Si es
+> 0, el `PATCH { activo: false }` va a dar 409.
+
+### `POST /listas-precios`
+
+```jsonc
+{
+  "codigo": "MAY2026",          // 2-10, ^[A-Za-z0-9][A-Za-z0-9._-]*$, único
+  "descripcion": "Mayorista 2026",  // 2-60
+  "clasificacion": "cliente",   // obligatorio
+  "idListaBase": "uuid",        // opcional: de qué lista deriva
+  "valorUm": 1.15               // opcional, solo con idListaBase; default 1
+}
+```
+
+```jsonc
+// 201 + Location
+{ "idListaPrecio": "uuid", "productosCopiados": 0 }
+```
+
+`productosCopiados` dice cuántas filas de precio se copiaron de la base como
+punto de partida. Hoy siempre 0 porque `productos_listas_precios` está vacía.
+
+| situación | respuesta |
+|---|---|
+| código ya existe | **409** con el código en el `mensaje` |
+| `idListaBase` inexistente | **400** en `idListaBase` |
+| **la base es de otra clasificación** | **400** — una lista de proveedor contiene productos de compra y una de cliente productos de venta; heredar cruzado dejaría filas que el detalle no debería aceptar |
+| la base está dada de baja | **400** |
+| `valorUm` sin `idListaBase` | **400** — es el factor sobre la base, no tiene sentido suelto |
+
+### `PATCH /listas-precios/:id`
+
+Campos: `descripcion`, `codigo`, `activo`, `valorUm`, `fechaActualizacion`.
+Al menos uno; un PATCH vacío da **400**. Devuelve **200** con la lista
+completa.
+
+**No editables** (dan **400** `campo_no_permitido`):
+
+- **`clasificacion`** — de ella depende qué productos puede contener la
+  lista, así que cambiarla volvería incoherente el detalle ya cargado. Si
+  hace falta la otra clasificación, se crea otra lista.
+- **`idListaBase`** — cambiar de quién hereda reescribe en silencio todos los
+  precios que la lista resuelve. No debería ser un campo de formulario.
+
+`codigo` **sí** es editable: la FK de `productos_listas_precios` es por id,
+igual que en productos. El cambio queda auditado con el antes y el después.
+
+| situación | respuesta |
+|---|---|
+| `activo: false` con hijas | **409** con la cantidad: *«La lista "BASE" es la base de 2 listas…»* |
+| `valorUm` en una lista sin base | **400** |
+| testigo de concurrencia viejo | **409** |
+
+### No hay `DELETE /listas-precios/:id`
+
+Dos razones del esquema:
+
+- `productos_listas_precios` es `ON DELETE CASCADE`: borrar una lista se
+  lleva **todos** sus precios sin preguntar.
+- `partners.id_lista_precio` es `ON DELETE RESTRICT`: una lista asignada a un
+  partner devolvería un error de base crudo.
+
+La baja es lógica: `PATCH { "activo": false }`.
+
+---
+
 ## `GET /health`
 
 **200** `{"estado":"ok"}` · **503** `{"estado":"degradado"}` si la base no
@@ -1346,8 +1477,14 @@ Para que el frontend no los asuma disponibles:
 - **No hay tablas de stock.** `inventario` es hoy solo una marca de
   intención: no hay existencias, depósitos ni movimientos detrás. No prometas
   un stock en la pantalla.
-- Módulos `precios` y `comprobantes`: permisos resueltos, rutas no
-  implementadas.
+- **Detalle de listas de precios** (la grilla de precio por producto): no
+  implementado. Con él hay que resolver cómo se calcula el precio efectivo de
+  un producto en una lista derivada — la lista hija hereda de la base salvo en
+  los productos que sobreescriba, y `valorUm` es el factor.
+- **Coherencia partner ↔ lista**: nada impide asignarle a un partner
+  `cliente` una lista de clasificación `proveedor`. Decisión del usuario de no
+  validarlo por ahora; queda como deuda.
+- Módulo `comprobantes`: permisos resueltos, rutas no implementadas.
 - Responden hoy: `auth` (incluidas las invitaciones), `tickets` (completo),
   `partners` (listado + detalle), `agentes` (listado), `usuarios` (completo)
   y `roles`.
