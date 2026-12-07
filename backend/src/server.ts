@@ -15,11 +15,44 @@ import { env } from './config/env.js';
 import { logger } from './utils/logger.js';
 import { crearApp } from './app.js';
 import { closeDb, initDb } from './config/db.js';
+import { initAlmacenamiento } from './config/almacenamiento.js';
+import { archivosService } from './services/archivos.service.js';
 
 const TIEMPO_APAGADO_MS = 15_000;
 
+/**
+ * Limpieza de los archivos subidos y nunca vinculados.
+ *
+ * Es la contrapartida de la subida en dos pasos: si alguien elige archivos y
+ * abandona el formulario, quedan en disco sin vinculo. Corre dentro del
+ * proceso porque es barato y no justifica un planificador aparte.
+ *
+ * Con mas de una instancia esto corre N veces, lo cual es inofensivo (el
+ * borrado es idempotente) pero desprolijo: ahi conviene moverlo a un job
+ * unico.
+ */
+const LIMPIEZA_CADA_MS = 60 * 60 * 1000;
+
+function programarLimpieza(): NodeJS.Timeout {
+  const tarea = (): void => {
+    archivosService.limpiarPendientes().catch((err: unknown) => {
+      logger.warn({ err }, 'fallo la limpieza de archivos pendientes');
+    });
+  };
+
+  /* Una pasada al arrancar: si el proceso estuvo caido, los vencidos de ese
+     rato se limpian sin esperar la primera hora. */
+  tarea();
+
+  const temporizador = setInterval(tarea, LIMPIEZA_CADA_MS);
+  /* unref: un temporizador activo no debe impedir que el proceso termine. */
+  temporizador.unref();
+  return temporizador;
+}
+
 async function main(): Promise<void> {
   await initDb();
+  await initAlmacenamiento();
 
   const app = crearApp();
 
@@ -49,6 +82,8 @@ async function main(): Promise<void> {
   servidor.keepAliveTimeout = 65_000;
   servidor.headersTimeout = 66_000;
 
+  const limpieza = programarLimpieza();
+
   let apagando = false;
 
   const apagar = async (senal: string): Promise<void> => {
@@ -63,6 +98,8 @@ async function main(): Promise<void> {
       process.exit(1);
     }, TIEMPO_APAGADO_MS);
     forzar.unref();
+
+    clearInterval(limpieza);
 
     try {
       await new Promise<void>((resolve, reject) => {

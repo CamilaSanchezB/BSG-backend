@@ -77,6 +77,18 @@ const baseSchema = z.object({
      el administrador reenvia la invitacion. */
   INVITACION_HORAS_VALIDEZ: z.coerce.number().int().positive().max(336).default(72),
 
+  /* --- Archivos adjuntos (A.8.7 / A.8.12) ------------------------------- */
+  /* Raiz del almacenamiento. Tiene que estar FUERA del repositorio y fuera de
+     cualquier directorio servido estaticamente: la descarga pasa siempre por
+     GET /archivos/:id, que revalida el alcance del usuario. */
+  ARCHIVOS_RAIZ: z.string().min(1).default('/var/lib/basalto/archivos'),
+  /* Por archivo. Multer corta la subida al superarlo, antes de parsear el
+     cuerpo completo. */
+  ARCHIVOS_TAMANO_MAX_MB: z.coerce.number().int().positive().max(100).default(10),
+  /* Cuanto vive un archivo subido y nunca vinculado a un ticket. La subida en
+     dos pasos deja huerfanos si alguien abandona el formulario. */
+  ARCHIVOS_TTL_PENDIENTES_HORAS: z.coerce.number().int().positive().max(168).default(24),
+
   /* --- Limites de abuso (A.8.6 gestion de capacidad / A.8.20 redes) ----- */
   RATE_LIMIT_WINDOW_MIN: z.coerce.number().int().positive().default(15),
   RATE_LIMIT_MAX: z.coerce.number().int().positive().default(300),

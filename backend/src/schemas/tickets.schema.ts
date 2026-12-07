@@ -7,6 +7,8 @@
  */
 import { z } from 'zod';
 
+import { idArchivosSchema } from './archivos.schema.js';
+
 export const uuidSchema = z.string().uuid('debe ser un UUID valido');
 
 export const codigoEstado = z.enum([
@@ -46,6 +48,8 @@ export const crearTicketBody = z
     /* Solo lo usan los agentes internos; el servicio lo ignora o lo rechaza
        para un usuario de cliente. */
     idCliente: uuidSchema.optional(),
+    /* Archivos ya subidos a /archivos, que se vinculan a este ticket. */
+    idArchivos: idArchivosSchema,
   })
   .strict();
 
@@ -98,6 +102,10 @@ export const crearDetalleBody = z
     tipo: z.enum(['mensaje', 'comentario', 'resolucion']).default('mensaje'),
     /** Detalle del mismo ticket al que responde. */
     idCitado: uuidSchema.optional(),
+    /* Archivos ya subidos a /archivos, que cuelgan de esta entrada. Heredan
+       su visibilidad: el adjunto de una nota interna no se le muestra al
+       usuario de cliente. */
+    idArchivos: idArchivosSchema,
   })
   .strict();
 

@@ -868,6 +868,143 @@ anotado en `docs/seguridad/ISO-27001-controles.md`.
 
 ---
 
+## Archivos adjuntos
+
+Subida en **dos pasos**: primero se sube el archivo, después se vincula al
+crear el ticket o la entrada del hilo. Así el panel puede subir mientras el
+usuario escribe, mostrar progreso por archivo y dejar sacar uno antes de
+enviar — y si la validación del ticket falla, los adjuntos no se re-suben.
+
+### `POST /archivos`
+
+**El único endpoint multipart de toda la API.** El resto es JSON puro.
+
+```
+POST /api/v1/archivos
+Content-Type: multipart/form-data
+campo: "archivo"   (uno por llamada)
+```
+
+Permiso: `archivos:escritura`.
+
+```jsonc
+// 201
+{
+  "idArchivo": "uuid",
+  "nombre": "presupuesto.pdf",      // el nombre original, para mostrar
+  "mimeType": "application/pdf",    // el tipo DETECTADO, no el declarado
+  "tamanoBytes": 48213
+}
+```
+
+El archivo queda en un área de pendientes, sin vínculo todavía.
+
+**El tipo se determina por contenido**, leyendo los bytes iniciales. No se
+confía ni en la extensión ni en el `Content-Type` del multipart: las dos las
+elige el cliente. Un `.exe` renombrado a `.pdf` se rechaza con **400**
+`valor_no_permitido`, y un `.html` se guarda como `text/plain`.
+
+| extensiones | |
+|---|---|
+| `pdf` `png` `jpg` `jpeg` `webp` `docx` `xlsx` | por firma de bytes |
+| `txt` `csv` | sin firma: se valida UTF-8 válido y sin bytes NUL |
+
+Límite: **10 MB por archivo** (`ARCHIVOS_TAMANO_MAX_MB`). Lo aplica el parser
+*antes* de leer el cuerpo completo, así que un archivo de 50 MB se corta —
+pero del lado del navegador la subida ya se gastó: validá el tamaño antes de
+mandar.
+
+Un archivo subido y nunca vinculado se borra a las **24 horas**
+(`ARCHIVOS_TTL_PENDIENTES_HORAS`).
+
+**No hay análisis antivirus.** Está declarado como hallazgo abierto en
+`docs/seguridad/ISO-27001-controles.md`, no como resuelto.
+
+### Vincular: `idArchivos` en el alta
+
+```jsonc
+POST /tickets                  { ..., "idArchivos": ["uuid", ...] }
+POST /tickets/:id/detalles     { ..., "idArchivos": ["uuid", ...] }
+```
+
+Opcional, máximo **5 por llamada**. Al vincular, el archivo se mueve a su
+ubicación definitiva en una sola transacción con el alta: si el ticket no se
+crea, no se vincula nada.
+
+Da **400** si alguno de los ids: no existe, **no es tuyo**, **ya está
+vinculado**, o viene repetido en la misma lista. Los tres primeros casos
+responden igual, sin decir cuál — distinguirlos permitiría sondear qué UUIDs
+existen y de quién son.
+
+Un adjunto de una entrada **hereda su visibilidad**: el archivo de una nota
+interna no se le muestra ni se le descarga a un usuario de cliente.
+
+### Leer: `adjuntos[]`
+
+```jsonc
+// GET /tickets/:id
+{
+  // ...
+  "adjuntos": [
+    { "idArchivo": "uuid", "nombre": "presupuesto.pdf",
+      "mimeType": "application/pdf", "tamanoBytes": 48213,
+      "idDetalle": null }       // null = cuelga del ticket
+  ]
+}
+```
+
+En el detalle vienen **todos** los del ticket y de sus entradas. En
+`GET /tickets/:id/detalles`, **cada entrada trae su propio `adjuntos[]`** (una
+sola consulta para todo el hilo, no N+1).
+
+**Sin la ruta, a propósito.** El panel nunca construye la URL de un archivo:
+pide `GET /archivos/:id`. Así, mover el almacenamiento a S3 no afecta al
+cliente.
+
+### `GET /archivos/:id`
+
+Permiso: `archivos:lectura` **más el mismo alcance que tickets**.
+
+```
+Content-Disposition: attachment; filename="real.pdf"; filename*=UTF-8''real.pdf
+X-Content-Type-Options: nosniff
+Content-Type: <el tipo detectado>
+Cache-Control: private, no-store
+```
+
+**Nunca inline y nunca estático.** Servir inline un SVG o un HTML subido por
+un usuario desde el origen de la API sería XSS almacenado, y eso importa
+aunque el panel no los muestre: la URL se abre sola.
+
+**404** si el archivo no existe, si está fuera del alcance del usuario, o si
+cuelga de una nota interna y el usuario no es agente. Los tres responden
+igual: un 403 confirmaría que el archivo existe.
+
+### Dónde viven los archivos
+
+```
+<ARCHIVOS_RAIZ>/_pendientes/<idArchivo>.<ext>
+<ARCHIVOS_RAIZ>/clientes/<codigo>_<idCliente>/tickets/<idTicket>/<idArchivo>.<ext>
+```
+
+En la base se guarda **solo la parte relativa**.
+
+El segmento del cliente usa el **`codigo`** del partner y no su razón social:
+es legible para quien entre por SSH, pero estable frente a un cambio de
+denominación, sin colisiones y sin caracteres que haya que escapar. La razón
+social es texto libre editable, y usarla como nombre de directorio sería
+entrada de usuario en una ruta de sistema de archivos. Aun así el `codigo` se
+sanitiza antes de usarse.
+
+**El nombre original nunca se usa en disco**: va en `archivos.nombre` y se usa
+solo para mostrar y para el `Content-Disposition`. En disco el nombre es el
+UUID.
+
+La raíz es un **volumen propio** (`bsg_archivos`), no un bind mount del
+repositorio, y no está servida estáticamente por nadie.
+
+---
+
 ## `GET /health`
 
 **200** `{"estado":"ok"}` · **503** `{"estado":"degradado"}` si la base no
@@ -1007,8 +1144,9 @@ Para que el frontend no los asuma disponibles:
   `POST /usuarios/:id/invitacion` sirve solo para quien todavía no definió la
   suya, y da 409 en cualquier otro caso.
 - **Cambio de contraseña** por el propio usuario: tampoco existe todavía.
-- Módulos `productos`, `precios`, `comprobantes`, `archivos`: permisos
-  resueltos, rutas no implementadas.
+- **Análisis antivirus de los adjuntos**: no existe. Hallazgo abierto.
+- Módulos `productos`, `precios` y `comprobantes`: permisos resueltos, rutas
+  no implementadas.
 - Responden hoy: `auth` (incluidas las invitaciones), `tickets` (completo),
   `partners` (listado + detalle), `agentes` (listado), `usuarios` (completo)
   y `roles`.

@@ -12,6 +12,7 @@ import { partnersRouter } from './partners.routes.js';
 import { agentesRouter } from './agentes.routes.js';
 import { usuariosRouter } from './usuarios.routes.js';
 import { rolesRouter } from './roles.routes.js';
+import { archivosRouter } from './archivos.routes.js';
 import { dbSaludable } from '../config/db.js';
 
 export const apiRouter = Router();
@@ -34,6 +35,7 @@ apiRouter.use('/partners', partnersRouter);
 apiRouter.use('/agentes', agentesRouter);
 apiRouter.use('/usuarios', usuariosRouter);
 apiRouter.use('/roles', rolesRouter);
+apiRouter.use('/archivos', archivosRouter);
 
 /* Modulos siguientes, uno por dominio del schema:
      apiRouter.use('/productos',    productosRouter);

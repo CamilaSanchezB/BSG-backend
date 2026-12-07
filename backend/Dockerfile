@@ -29,6 +29,14 @@ WORKDIR /app
 ENV NODE_ENV=development \
     PORT=4000
 
+# Raiz de los adjuntos, creada con el dueno correcto ANTES de que se monte
+# el volumen. Un volumen con nombre que se monta sobre un directorio que ya
+# existe en la imagen hereda el dueno de ese directorio; si no existiera,
+# Docker lo crearia como root y el proceso (que corre como `node`) no
+# podria escribir ahi.
+RUN mkdir -p /var/lib/basalto/archivos \
+    && chown -R node:node /var/lib/basalto
+
 # ---------------------------------------------------------------------
 # Dependencias completas, en su propia capa: solo se reinstalan cuando
 # cambia package-lock.json, no en cada edicion de codigo.

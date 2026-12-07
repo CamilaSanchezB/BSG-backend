@@ -14,7 +14,23 @@
  * (enmascaramiento): un usuario de cliente no puede leer tickets de otro
  * cliente ni cambiando el UUID en la URL (IDOR).
  */
+import type { PoolClient } from 'pg';
+
 import { query } from '../config/db.js';
+
+/**
+ * Permite correr una consulta dentro de una transaccion o fuera de ella.
+ *
+ * El alta de un ticket con adjuntos tiene que ser atomica: si el vinculo de
+ * los archivos falla, el ticket no debe quedar creado. Por eso estos dos
+ * metodos aceptan un cliente opcional.
+ */
+function ejecutar(cliente: PoolClient | undefined) {
+  return cliente
+    ? <T extends Record<string, unknown>>(sql: string, params: readonly unknown[]) =>
+        cliente.query<T>(sql, params as unknown[])
+    : query;
+}
 
 export interface AgenteAsignado {
   idAgente: string;
@@ -39,6 +55,8 @@ export interface TicketListado {
 export interface TicketDetalle extends TicketListado {
   descripcion: string;
   idCliente: string;
+  /** `codigo` del partner: lo necesita la ruta de almacenamiento. */
+  codigoCliente: string;
   /** Testigo de concurrencia: se manda de vuelta en el PATCH. */
   fechaActualizacion: string;
 }
@@ -177,11 +195,17 @@ export const ticketsRepository = {
     const alcance = partnersHabilitados.length > 0 ? partnersHabilitados : null;
 
     const { rows } = await query<
-      FilaTicket & { descripcion: string; id_cliente: string; fecha_actualizacion: Date }
+      FilaTicket & {
+        descripcion: string;
+        id_cliente: string;
+        codigo_cliente: string;
+        fecha_actualizacion: Date;
+      }
     >(
       `SELECT ${SELECT_TICKET},
               t.descripcion,
               t.id_cliente,
+              p.codigo AS codigo_cliente,
               -- Truncado a milisegundos a proposito: timestamptz guarda
               -- microsegundos, pero un Date de JavaScript solo llega al
               -- milisegundo. Sin truncar, el valor que el cliente devuelve
@@ -201,12 +225,16 @@ export const ticketsRepository = {
       ...mapearListado(f),
       descripcion: f.descripcion,
       idCliente: f.id_cliente,
+      codigoCliente: f.codigo_cliente,
       fechaActualizacion: f.fecha_actualizacion.toISOString(),
     };
   },
 
-  async crear(datos: NuevoTicket): Promise<{ idTicket: string; numero: string }> {
-    const { rows } = await query<{ id_ticket: string; numero: string }>(
+  async crear(
+    datos: NuevoTicket,
+    cliente?: PoolClient,
+  ): Promise<{ idTicket: string; numero: string }> {
+    const { rows } = await ejecutar(cliente)<{ id_ticket: string; numero: string }>(
       `INSERT INTO tickets
               (id_cliente, id_estado_ticket, id_usuario_cliente, titulo, descripcion, prioridad)
        VALUES ($1, $2, $3, $4, $5, $6::prioridad_ticket)
@@ -290,6 +318,15 @@ export const ticketsRepository = {
       descripcion: f.descripcion,
       esFinal: f.es_final,
     }));
+  },
+
+  /** `codigo` del partner: lo necesita la ruta de almacenamiento. */
+  async codigoCliente(idCliente: string): Promise<string | null> {
+    const { rows } = await query<{ codigo: string }>(
+      `SELECT codigo FROM partners WHERE id_partner = $1`,
+      [idCliente],
+    );
+    return rows[0]?.codigo ?? null;
   },
 
   /** id del estado inicial, para no hardcodear UUIDs en el codigo. */
@@ -385,8 +422,8 @@ export const ticketsRepository = {
     esInterno: boolean;
     tipo: string;
     idCitado: string | null;
-  }): Promise<{ idDetalle: string } | null> {
-    const { rows } = await query<{ id_detalle_ticket: string }>(
+  }, cliente?: PoolClient): Promise<{ idDetalle: string } | null> {
+    const { rows } = await ejecutar(cliente)<{ id_detalle_ticket: string }>(
       `INSERT INTO detalle_tickets
               (id_ticket, id_autor, descripcion, visibilidad, tipo_detalle, id_citado)
        SELECT $1, $2, $3, $4, $5::tipo_detalle_ticket, $6::uuid

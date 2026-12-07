@@ -16,6 +16,9 @@ import {
   NotFoundError,
 } from '../utils/errors.js';
 import { auditar } from '../utils/audit.js';
+import { archivosService } from './archivos.service.js';
+import { withTransaction } from '../config/db.js';
+import type { AdjuntoListado } from '../repositories/archivos.repository.js';
 import type { UsuarioAutenticado } from '../types/auth.js';
 import {
   esEstadoConocido,
@@ -43,6 +46,13 @@ export interface TicketDetalleConAcciones extends TicketDetalle {
   transicionesPosibles: TransicionDisponible[];
   /** Si el usuario puede cambiar prioridad y asignacion (solo agentes). */
   puedeGestionar: boolean;
+  /**
+   * Adjuntos del ticket y de todas sus entradas, ya filtrados por
+   * visibilidad. Sin la ruta a proposito: el panel pide GET /archivos/:id y
+   * nunca construye una URL de archivo a mano, asi que mover el
+   * almacenamiento a otro backend no afecta al cliente.
+   */
+  adjuntos: AdjuntoListado[];
 }
 
 export interface ListarTicketsEntrada {
@@ -63,6 +73,7 @@ export interface CrearTicketEntrada {
   prioridad: 'baja' | 'media' | 'alta' | 'critica';
   /** Solo lo envian los agentes internos; el usuario de cliente lo hereda. */
   idCliente?: string | undefined;
+  idArchivos: string[];
 }
 
 export interface ActualizarTicketEntrada {
@@ -77,6 +88,7 @@ export interface CrearDetalleEntrada {
   esInterno: boolean;
   tipo: 'mensaje' | 'comentario' | 'resolucion';
   idCitado?: string | undefined;
+  idArchivos: string[];
 }
 
 function paginar(pagina: number, porPagina: number, total: number) {
@@ -114,6 +126,7 @@ export const ticketsService = {
       ...ticket,
       transicionesPosibles: await this.transicionesDe(ticket.estado, esAgente),
       puedeGestionar: esAgente,
+      adjuntos: await archivosService.deTicket(idTicket, esAgente),
     };
   },
 
@@ -192,15 +205,38 @@ export const ticketsService = {
       throw new Error(`No existe el estado inicial de ticket "${ESTADO_INICIAL}"`);
     }
 
-    const creado = await ticketsRepository.crear({
-      idCliente,
-      idEstadoTicket: idEstado,
-      /* La FK compuesta de la base exige que este vinculo pertenezca al
-         mismo partner del ticket; por eso ambos salen del mismo vinculo. */
-      idUsuarioCliente,
-      titulo: entrada.titulo,
-      descripcion: entrada.descripcion,
-      prioridad: entrada.prioridad,
+    const codigoCliente = await ticketsRepository.codigoCliente(idCliente);
+    if (!codigoCliente) {
+      throw new BadRequestError('El cliente indicado no existe');
+    }
+
+    /* Todo en una transaccion: si el vinculo de los adjuntos falla, el ticket
+       no queda creado. Al reves habria tickets a los que el usuario cree
+       haberle adjuntado algo. */
+    const creado = await withTransaction(async (cliente) => {
+      const nuevo = await ticketsRepository.crear(
+        {
+          idCliente,
+          idEstadoTicket: idEstado,
+          /* La FK compuesta de la base exige que este vinculo pertenezca al
+             mismo partner del ticket; por eso ambos salen del mismo vinculo. */
+          idUsuarioCliente,
+          titulo: entrada.titulo,
+          descripcion: entrada.descripcion,
+          prioridad: entrada.prioridad,
+        },
+        cliente,
+      );
+
+      await archivosService.vincular(cliente, {
+        actor: usuario,
+        idArchivos: entrada.idArchivos,
+        idTicket: nuevo.idTicket,
+        codigoCliente,
+        idCliente,
+      });
+
+      return nuevo;
     });
 
     auditar({
@@ -211,7 +247,11 @@ export const ticketsService = {
       resultado: 'exito',
       ip: contexto.ip,
       requestId: contexto.requestId,
-      metadatos: { numero: creado.numero, idCliente },
+      metadatos: {
+        numero: creado.numero,
+        idCliente,
+        ...(entrada.idArchivos.length > 0 ? { adjuntos: entrada.idArchivos.length } : {}),
+      },
     });
 
     return creado;
@@ -356,7 +396,7 @@ export const ticketsService = {
     idTicket: string,
     entrada: { pagina: number; porPagina: number },
   ): Promise<{
-    items: DetalleTicket[];
+    items: (DetalleTicket & { adjuntos: AdjuntoListado[] })[];
     paginacion: { pagina: number; porPagina: number; total: number; totalPaginas: number };
   }> {
     /* Verifica alcance antes de leer el hilo: sin esto se podrian leer los
@@ -376,7 +416,23 @@ export const ticketsService = {
       (entrada.pagina - 1) * entrada.porPagina,
     );
 
-    return { items, paginacion: paginar(entrada.pagina, entrada.porPagina, total) };
+    /* Una sola consulta de adjuntos para todo el hilo, repartida despues por
+       entrada: una por entrada seria N+1 sobre una pantalla que se abre todo
+       el tiempo. Los que cuelgan del ticket (idDetalle null) no entran en
+       ninguna entrada: el panel los muestra desde `adjuntos` del detalle. */
+    const todos = await archivosService.deTicket(idTicket, esAgente);
+    const porDetalle = new Map<string, AdjuntoListado[]>();
+    for (const a of todos) {
+      if (a.idDetalle === null) continue;
+      const lista = porDetalle.get(a.idDetalle);
+      if (lista) lista.push(a);
+      else porDetalle.set(a.idDetalle, [a]);
+    }
+
+    return {
+      items: items.map((d) => ({ ...d, adjuntos: porDetalle.get(d.idDetalle) ?? [] })),
+      paginacion: paginar(entrada.pagina, entrada.porPagina, total),
+    };
   },
 
   async crearDetalle(
@@ -399,17 +455,36 @@ export const ticketsService = {
     const esInterno = esAgente ? entrada.esInterno : false;
     const tipo = esAgente ? entrada.tipo : 'mensaje';
 
-    const creado = await ticketsRepository.crearDetalle({
-      idTicket,
-      idAutor: usuario.idUsuario,
-      cuerpo: entrada.cuerpo,
-      esInterno,
-      tipo,
-      idCitado: entrada.idCitado ?? null,
+    const creado = await withTransaction(async (cliente) => {
+      const nuevo = await ticketsRepository.crearDetalle(
+        {
+          idTicket,
+          idAutor: usuario.idUsuario,
+          cuerpo: entrada.cuerpo,
+          esInterno,
+          tipo,
+          idCitado: entrada.idCitado ?? null,
+        },
+        cliente,
+      );
+
+      /* El INSERT valida en su WHERE que el citado sea de este ticket. Si no
+         devolvio fila, se corta antes de mover ningun archivo. */
+      if (!nuevo) return null;
+
+      await archivosService.vincular(cliente, {
+        actor: usuario,
+        idArchivos: entrada.idArchivos,
+        idTicket,
+        codigoCliente: ticket.codigoCliente,
+        idCliente: ticket.idCliente,
+        idDetalle: nuevo.idDetalle,
+      });
+
+      return nuevo;
     });
 
     if (!creado) {
-      /* El INSERT valida en su WHERE que el citado sea de este ticket. */
       throw new BadRequestError('El detalle citado no pertenece a este ticket');
     }
 
@@ -421,7 +496,13 @@ export const ticketsService = {
       resultado: 'exito',
       ip: contexto.ip,
       requestId: contexto.requestId,
-      metadatos: { idTicket, numero: ticket.numero, esInterno, tipo },
+      metadatos: {
+        idTicket,
+        numero: ticket.numero,
+        esInterno,
+        tipo,
+        ...(entrada.idArchivos.length > 0 ? { adjuntos: entrada.idArchivos.length } : {}),
+      },
     });
 
     return creado;

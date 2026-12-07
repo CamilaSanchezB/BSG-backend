@@ -62,6 +62,7 @@ export const ticketsController = {
         descripcion: body.descripcion,
         prioridad: body.prioridad,
         idCliente: body.idCliente,
+        idArchivos: body.idArchivos,
       },
       { ip: req.ip, requestId: req.requestId },
     );
@@ -115,6 +116,7 @@ export const ticketsController = {
         esInterno: body.esInterno,
         tipo: body.tipo,
         idCitado: body.idCitado,
+        idArchivos: body.idArchivos,
       },
       { ip: req.ip, requestId: req.requestId },
     );

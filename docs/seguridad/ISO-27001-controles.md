@@ -185,6 +185,7 @@ Nada de esto está hecho. Un auditor lo va a pedir.
 | Timeout de sesión por inactividad | A.5.15 | `SESSION_IDLE_TIMEOUT_MIN` está en el env pero **no se aplica todavía** |
 | Historial de cambios de estado de tickets | A.8.15 | tabla de auditoría en la base |
 | Rate limit con store compartido | A.8.6 | el actual es en memoria: con más de una instancia el límite no es real |
+| **Analisis antivirus de los adjuntos** | **A.8.7** | **no existe.** El tipo se valida por contenido y la descarga va como attachment + nosniff, pero nada analiza el archivo. Que el panel no lo ejecute no alcanza: el adjunto se descarga a la maquina de alguien |
 | Tests de seguridad automatizados | A.8.29 | los controles se verificaron a mano |
 | SAST + análisis de dependencias en CI | A.8.8 | `npm audit` existe como script, no hay CI |
 
