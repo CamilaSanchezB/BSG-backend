@@ -168,13 +168,21 @@ SELECT t.id_ticket, a.id_usuario, v.texto, v.publico,
        );
 
 -- ---------------------------------------------------------------------
--- Un comprobante con su PDF, para la rama `comprobantes` del explorador
+-- Un comprobante con su PDF y sus renglones
 -- ---------------------------------------------------------------------
 --
--- El modulo de comprobantes NO esta implementado: no hay endpoint que cree
--- uno. Esta fila existe para que `GET /archivos/arbol` tenga algo que poner
--- en `<cliente>/comprobantes/<tipo>`, que es la forma de arbol que pidio el
--- usuario, y para que la prueba del explorador pueda verificar esa rama.
+-- Sirve para dos cosas: que `GET /archivos/arbol` tenga algo que poner en
+-- `<cliente>/comprobantes/<tipo>` —la forma de arbol que pidio el usuario— y
+-- que el modulo de comprobantes tenga un comprobante con detalle para abrir
+-- en desarrollo.
+--
+-- Los renglones NO son decorativos: la cabecera guarda `total_sin_iva` y
+-- `total_iva`, y el panel compara esos dos valores contra la suma de los
+-- renglones y avisa en pantalla cuando no cierran. Una cabecera de 1000 + 210
+-- con la tabla de renglones vacia es justo el caso que dispara ese aviso, asi
+-- que lo primero que veia cualquiera que abriera el modulo en desarrollo era
+-- una factura que se contradice. Los dos renglones de abajo suman exactamente
+-- 1000.00 de neto y 210.00 de IVA.
 --
 -- OJO, la limitacion: esto crea la FILA, no el archivo en disco. Hasta que
 -- alguien ponga los bytes, `GET /archivos/<id>` de este archivo va a dar
@@ -208,6 +216,49 @@ SELECT '22222222-2222-4222-8222-222222222222',
   FROM partners p
  WHERE p.codigo = 'ACMEP'
 ON CONFLICT (id_comprobante) DO NOTHING;
+
+-- Dos productos de venta para los renglones. No habia ninguno sembrado: los
+-- que hay en una base de desarrollo son los que fue dejando cada prueba, con
+-- codigos generados, asi que un renglon no se podia escribir contra un
+-- producto estable. Estos dos tienen codigo fijo y se buscan por codigo, no
+-- por uuid.
+INSERT INTO productos (codigo, descripcion, tipo, id_unidad_medida, venta, compra, inventario)
+SELECT v.codigo, v.descripcion, v.tipo::tipo_producto, um.id_unidad_medida, true, false, false
+  FROM (VALUES
+          ('SRV-SOP',   'Hora de soporte',      'servicio', 'hora'),
+          ('LIC-PANEL', 'Licencia del panel',   'servicio', 'licencia')
+       ) AS v(codigo, descripcion, tipo, unidad)
+  JOIN unidades_medida um ON um.codigo = v.unidad
+ON CONFLICT (codigo) DO NOTHING;
+
+-- Los renglones. `total_sin_iva` es el neto del renglon ENTERO, no el
+-- unitario: 4 horas a 150 son 600.00, y 2 licencias a 200 son 400.00. El
+-- unitario lo deriva el panel dividiendo por `cantidad`.
+--
+-- `total_iva` no se escribe: es una columna generada,
+-- round(total_sin_iva * porcentaje_iva / 100, 2). Al 21 % dan 126.00 y 84.00,
+-- que suman los 210.00 de la cabecera.
+--
+-- `detalle_comprobantes` no tiene clave natural, asi que la idempotencia va
+-- con NOT EXISTS sobre (comprobante, producto) y no con ON CONFLICT.
+INSERT INTO detalle_comprobantes (id_comprobante, id_producto, cantidad,
+                                  total_sin_iva, porcentaje_iva)
+SELECT '22222222-2222-4222-8222-222222222222',
+       pr.id_producto, v.cantidad, v.neto, 21.00
+  FROM (VALUES
+          ('SRV-SOP',   4.0000, 600.00),
+          ('LIC-PANEL', 2.0000, 400.00)
+       ) AS v(codigo, cantidad, neto)
+  JOIN productos pr ON pr.codigo = v.codigo
+ WHERE EXISTS (
+         SELECT 1 FROM comprobantes c
+          WHERE c.id_comprobante = '22222222-2222-4222-8222-222222222222'
+       )
+   AND NOT EXISTS (
+         SELECT 1 FROM detalle_comprobantes dc
+          WHERE dc.id_comprobante = '22222222-2222-4222-8222-222222222222'
+            AND dc.id_producto = pr.id_producto
+       );
 
 
 -- ---------------------------------------------------------------------
