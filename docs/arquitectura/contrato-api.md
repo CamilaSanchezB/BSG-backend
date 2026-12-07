@@ -1596,6 +1596,7 @@ cómo se termina con dos formatos distintos en dos pantallas.
 | `busqueda` | texto 1–100 | — | sobre `numero` **y** la razón social del partner |
 | `tipo` | el enum `tipo_comprobante` | — | |
 | `letra` | el enum `letra_comprobante` | — | |
+| `puntoVenta` | 1–5 dígitos | — | se normaliza: `20` encuentra `"00020"` |
 | `idPartner` | uuid | — | |
 | `desde` / `hasta` | `AAAA-MM-DD` | — | sobre `fecha_emision`, **`hasta` inclusivo** |
 | `conArchivo` | `true` \| `false` | — | `false` trae los que todavía no tienen PDF |
@@ -1707,7 +1708,8 @@ Cabecera y renglones en **una** llamada, en una transacción.
   "tipo": "FC",                 // enum tipo_comprobante
   "letra": "A",                 // enum letra_comprobante
   "puntoVenta": "00001",        // 1-5 dígitos, se normaliza a 5
-  "numero": "00000042",         // 1-8 dígitos, se normaliza a 8
+  "numero": "00000042",         // 1-8 dígitos, se normaliza a 8.
+                                // Se puede omitir SOLO si tipo es PPTO
   "fechaEmision": "2026-12-05", // opcional; sin él, CURRENT_DATE
   "porcentajeDto": 0,           // opcional, 0-100; default 0
   "idArchivo": "uuid",          // opcional: el PDF, ya subido con POST /archivos
@@ -1743,6 +1745,8 @@ Recién creado, `fechaCreacion` y `fechaActualizacion` son iguales.
 | situación | respuesta |
 |---|---|
 | `(tipo, letra, puntoVenta, numero)` ya existe | **409**, con la etiqueta en el `mensaje` |
+| `numero` omitido y `tipo` no es `PPTO` | **400** `requerido` en `numero` |
+| la serie llegó a `99999999` | **409**, nombrando la serie agotada |
 | `idPartner` inexistente o fuera de alcance | **400** `invalido` en `idPartner` |
 | `idProducto` inexistente | **400** `invalido` en `renglones.<i>.idProducto` |
 | `renglones` ausente | **400** `requerido` |
@@ -1778,6 +1782,55 @@ distintos y los dos se aceptan.
 partner.** La base tiene los dos enums por separado, sin CHECK cruzado. Es la
 misma deuda que partner ↔ lista de precios, y conviene cerrarla con una tabla
 de combinaciones válidas, no con condicionales desperdigados.
+
+#### La numeración de `PPTO` la asigna el servidor
+
+`numero` **se puede omitir cuando `tipo` es `PPTO`**. En ese caso el servidor
+lo asigna dentro de la transacción del alta, como el mayor de la serie
+`(tipo, letra, puntoVenta)` más uno, y la respuesta devuelve `etiqueta` con el
+número que tocó. No hace falta pedirlo antes.
+
+**Para los demás tipos sigue siendo obligatorio** (**400** `requerido`). Un
+presupuesto lo *emite* este sistema, así que el número es suyo; una factura,
+una nota, un recibo o una orden de pago son documentos que ya existen y el
+alta los transcribe. Inventarles el número sería registrar algo distinto de
+lo que el cliente tiene en la mano.
+
+Si el alta manda un `numero` explícito, se respeta, también para `PPTO`, y la
+serie sigue después desde ahí.
+
+**Por qué esto no se puede resolver desde el cliente.** Pedir «el último más
+uno» y después guardar deja una ventana entre las dos llamadas: dos personas
+que abren el alta a la vez reciben el mismo número y la segunda choca. La
+única versión sin carrera es asignar el número en la misma transacción que
+inserta, y eso sólo puede pasar acá.
+
+**Cómo está hecho, porque las dos formas obvias no funcionan.** `SELECT
+max(...) FOR UPDATE` no existe: PostgreSQL responde *«FOR UPDATE is not
+allowed with aggregate functions»*. Y `SELECT ... FOR UPDATE` sobre la fila
+del máximo tampoco alcanza: en READ COMMITTED, bloquear esa fila no impide que
+otra transacción **inserte** una nueva, porque la fila nueva no estaba en el
+conjunto que esa consulta ya recorrió. Es el problema del fantasma, y un lock
+de filas existentes no lo cubre.
+
+Lo que se usa es un **lock de aviso por serie**
+(`pg_advisory_xact_lock`), tomado antes de leer el máximo y liberado en el
+COMMIT o el ROLLBACK. Dos altas simultáneas de la misma serie se serializan y
+la segunda lee el máximo que ya incluye a la primera. Series distintas no se
+estorban. Verificado con 25 altas simultáneas de la misma serie: 25 números
+distintos y contiguos.
+
+Como el lock se libera también al abortar, **un alta que falla no consume el
+número**: la serie no deja huecos. Y si algo se insertara por fuera de la API
+en el instante exacto, `comprobantes_numeracion_uq` sigue siendo la garantía
+de último recurso, con el mismo 409.
+
+**No hay `GET /comprobantes/siguiente-numero`,** a propósito. Un número
+propuesto que no es una reserva es exactamente la carrera que esto viene a
+eliminar: el formulario puede decir «lo asigna el servidor» y mostrar el
+número recién cuando el alta responde. Un endpoint así sólo tendría sentido si
+reservara, y reservar números para formularios que pueden abandonarse abre
+huecos en la serie.
 
 **El producto tampoco se valida contra `venta` / `compra`.** Para saber cuál
 de las dos marcas exigir hay que saber si el comprobante es de venta o de
@@ -2020,10 +2073,14 @@ Para que el frontend no los asuma disponibles:
   `total_sin_iva + total_iva`. La API devuelve lo que calcula la base. Si el
   negocio quiere que el descuento afecte al total, es una migración de la
   columna generada, no un cambio de API. Decisión abierta.
-- **La numeración la escribe la persona.** No hay secuencia por punto de
-  venta: el POST recibe el número y el único control es el índice único, que
-  avisa con un 409. Si la emisión pasa a ser automática, el alta debería
-  poder pedir el siguiente número en vez de recibirlo.
+- **La numeración de los tipos que no son `PPTO` la escribe la persona.** El
+  `PPTO` ya lo numera el servidor (ver *La numeración de `PPTO` la asigna el
+  servidor*). Para el resto, el POST recibe el número y el único control es el
+  índice único, que avisa con un 409 — y así tiene que ser mientras sean
+  documentos que ya existen y el alta transcriba. Lo que falta no es una
+  secuencia sino la tabla de tipos de comprobante que diga, por tipo, si el
+  sistema lo emite o lo transcribe; hoy esa lista es una constante en el
+  código (`TIPOS_QUE_NUMERA_EL_SISTEMA`).
 - **Nada de esto es facturación electrónica.** No hay CAE, ni vencimiento de
   CAE, ni estado de autorización: el sistema **registra** comprobantes, no los
   emite ante ARCA. Si eso entra en el alcance son columnas nuevas y un estado

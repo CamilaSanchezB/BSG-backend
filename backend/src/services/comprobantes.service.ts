@@ -23,10 +23,12 @@ import { withTransaction } from '../config/db.js';
 import {
   comprobantesRepository,
   etiquetaComprobante,
+  NumeracionAgotadaError,
   type Comprobante,
   type ComprobanteDetalle,
   type RenglonParaInsertar,
 } from '../repositories/comprobantes.repository.js';
+import { TIPOS_QUE_NUMERA_EL_SISTEMA } from '../schemas/comprobantes.schema.js';
 import { BadRequestError, ConflictError, NotFoundError } from '../utils/errors.js';
 import { auditar } from '../utils/audit.js';
 import type { CampoInvalido } from '../middlewares/validate.js';
@@ -67,6 +69,7 @@ export const comprobantesService = {
       busqueda?: string | undefined;
       tipo?: string | undefined;
       letra?: string | undefined;
+      puntoVenta?: string | undefined;
       idPartner?: string | undefined;
       desde?: string | undefined;
       hasta?: string | undefined;
@@ -78,6 +81,7 @@ export const comprobantesService = {
       busqueda: entrada.busqueda,
       tipo: entrada.tipo,
       letra: entrada.letra,
+      puntoVenta: entrada.puntoVenta,
       idPartner: entrada.idPartner,
       desde: entrada.desde,
       hasta: entrada.hasta,
@@ -115,6 +119,10 @@ export const comprobantesService = {
    *
    * Los totales NO se reciben: los suma la base a partir de los renglones
    * (ver `comprobantesRepository.crear`).
+   *
+   * `numero` puede venir vacio para los tipos que el sistema numera
+   * (`TIPOS_QUE_NUMERA_EL_SISTEMA`); en ese caso se asigna dentro de la
+   * transaccion, con un lock por serie. Para el resto es obligatorio.
    */
   async crear(
     usuario: UsuarioAutenticado,
@@ -123,7 +131,7 @@ export const comprobantesService = {
       tipo: string;
       letra: string;
       puntoVenta: string;
-      numero: string;
+      numero?: string | undefined;
       fechaEmision?: string | undefined;
       porcentajeDto: number;
       idArchivo?: string | undefined;
@@ -131,16 +139,34 @@ export const comprobantesService = {
     },
     contexto: Contexto,
   ): Promise<{ idComprobante: string; etiqueta: string }> {
-    const etiqueta = etiquetaComprobante(entrada);
+    const campos: CampoInvalido[] = [];
+    const loNumeraElSistema = TIPOS_QUE_NUMERA_EL_SISTEMA.includes(entrada.tipo);
+
+    /* El numero de una factura, una nota o un recibo viene del documento que
+       ya existe y el alta lo transcribe: inventarlo seria registrar algo
+       distinto de lo que el cliente tiene en la mano. */
+    if (entrada.numero === undefined && !loNumeraElSistema) {
+      throw new BadRequestError('Datos de entrada invalidos', [
+        {
+          campo: 'numero',
+          codigo: 'requerido',
+          problema: `el sistema solo asigna la numeracion de ${TIPOS_QUE_NUMERA_EL_SISTEMA.join(', ')}`,
+        },
+      ]);
+    }
 
     /* El numero repetido es el error mas frecuente de esta pantalla y no es
        de campo: la clave es la combinacion (tipo, letra, punto de venta,
-       numero), asi que el mensaje nombra la etiqueta completa. */
-    if (await comprobantesRepository.numeracionTomada(entrada)) {
-      throw new ConflictError(`Ya existe el comprobante ${etiqueta}`);
-    }
+       numero), asi que el mensaje nombra la etiqueta completa.
 
-    const campos: CampoInvalido[] = [];
+       Cuando lo asigna el sistema no hay nada que verificar todavia: el
+       numero se calcula adentro de la transaccion. */
+    if (entrada.numero !== undefined) {
+      const clave = { ...entrada, numero: entrada.numero };
+      if (await comprobantesRepository.numeracionTomada(clave)) {
+        throw new ConflictError(`Ya existe el comprobante ${etiquetaComprobante(clave)}`);
+      }
+    }
 
     if (!(await comprobantesRepository.partnerUtilizable(entrada.idPartner, usuario.partnersHabilitados))) {
       /* Inexistente y fuera de alcance dan el mismo error, a proposito. */
@@ -174,41 +200,65 @@ export const comprobantesService = {
       throw new BadRequestError('Datos de entrada invalidos', campos);
     }
 
-    let idComprobante: string;
+    let creado: { idComprobante: string; numero: string };
     try {
       /* Cabecera y renglones en la misma transaccion: si el detalle falla, no
          queda una cabecera en cero que alguien tenga que limpiar a mano. */
-      idComprobante = await withTransaction(async (cliente) => {
+      creado = await withTransaction(async (cliente) => {
+        /* Adentro de la transaccion y con lock por serie: es lo que hace que
+           dos altas simultaneas no puedan recibir el mismo numero. Si esto
+           aborta, el numero no queda consumido. */
+        const numero =
+          entrada.numero ??
+          (await comprobantesRepository.siguienteNumero(cliente, {
+            tipo: entrada.tipo,
+            letra: entrada.letra,
+            puntoVenta: entrada.puntoVenta,
+          }));
+
         const id = await comprobantesRepository.crear(cliente, {
           idPartner: entrada.idPartner,
           idArchivo: entrada.idArchivo ?? null,
           tipo: entrada.tipo,
           letra: entrada.letra,
           puntoVenta: entrada.puntoVenta,
-          numero: entrada.numero,
+          numero,
           fechaEmision: entrada.fechaEmision ?? null,
           porcentajeDto: entrada.porcentajeDto,
           renglones: entrada.renglones,
         });
 
         await comprobantesRepository.insertarRenglones(cliente, id, entrada.renglones);
-        return id;
+        return { idComprobante: id, numero };
       });
     } catch (err) {
-      /* La verificacion de arriba no es una reserva: entre ese SELECT y este
-         INSERT otra sesion puede haber cargado el mismo numero. El indice
-         unico es la garantia real y aqui se traduce al mismo 409. */
+      if (err instanceof NumeracionAgotadaError) {
+        /* 409 y no 500: el estado del recurso es el problema, y el mensaje
+           dice cual es la serie agotada. */
+        throw new ConflictError(err.message);
+      }
+      /* Con numero explicito, la verificacion de arriba no es una reserva:
+         entre ese SELECT y este INSERT otra sesion puede haber cargado el
+         mismo numero. El indice unico es la garantia real y aqui se traduce
+         al mismo 409. Con numero asignado por el sistema esto solo se alcanza
+         si alguien inserto por fuera de la API en el instante exacto. */
       if (esNumeracionDuplicada(err)) {
-        throw new ConflictError(`Ya existe el comprobante ${etiqueta}`);
+        throw new ConflictError(
+          entrada.numero !== undefined
+            ? `Ya existe el comprobante ${etiquetaComprobante({ ...entrada, numero: entrada.numero })}`
+            : 'La numeracion fue tomada por otra operacion. Volve a intentar.',
+        );
       }
       throw err;
     }
+
+    const etiqueta = etiquetaComprobante({ ...entrada, numero: creado.numero });
 
     auditar({
       accion: 'registro.creado',
       idUsuario: usuario.idUsuario,
       entidad: 'comprobantes',
-      idEntidad: idComprobante,
+      idEntidad: creado.idComprobante,
       resultado: 'exito',
       ip: contexto.ip,
       requestId: contexto.requestId,
@@ -217,10 +267,13 @@ export const comprobantesService = {
         idPartner: entrada.idPartner,
         renglones: entrada.renglones.length,
         conArchivo: entrada.idArchivo !== undefined,
+        /* Queda registrado quien eligio el numero: si una serie sale
+           desordenada, el log dice si lo asigno el sistema o una persona. */
+        numeracion: entrada.numero === undefined ? 'asignada' : 'transcripta',
       },
     });
 
-    return { idComprobante, etiqueta };
+    return { idComprobante: creado.idComprobante, etiqueta };
   },
 
   /**

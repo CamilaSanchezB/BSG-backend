@@ -50,8 +50,23 @@ const digitos = (largo: number) =>
     .regex(new RegExp(`^[0-9]{1,${largo}}$`), `solo digitos, hasta ${largo}`)
     .transform((v) => v.padStart(largo, '0'));
 
-export const puntoVenta = digitos(5);
+export const puntoVentaSchema = digitos(5);
 export const numeroComprobante = digitos(8);
+
+/**
+ * Tipos cuya numeracion la asigna el sistema cuando el alta no la manda.
+ *
+ * `PPTO` es un presupuesto: lo **emite** este sistema, asi que el numero es
+ * suyo y nadie lo tiene escrito en otro papel. El resto de los tipos son
+ * documentos que ya existen —una factura, una nota, un recibo, una orden de
+ * pago— y el alta los transcribe: inventarles el numero seria registrar algo
+ * distinto de lo que el cliente tiene en la mano. Para esos, omitir `numero`
+ * sigue siendo 400 `requerido`.
+ *
+ * Agregar otro tipo a esta lista es la unica edicion necesaria si mas
+ * adelante el sistema emite tambien remitos.
+ */
+export const TIPOS_QUE_NUMERA_EL_SISTEMA: readonly string[] = ['PPTO'];
 
 /* Topes de las columnas: numeric(14,2) y numeric(14,4). Acotarlos aqui
    convierte un desborde de la base (error 500 crudo) en un 400 con campo. */
@@ -85,6 +100,9 @@ export const listarComprobantesQuery = z
     busqueda: z.string().trim().min(1).max(100).optional(),
     tipo: tipoComprobante.optional(),
     letra: letraComprobante.optional(),
+    /* Se normaliza igual que en el alta, para que filtrar por "7" encuentre
+       los que estan guardados como "00007". */
+    puntoVenta: puntoVentaSchema.optional(),
     idPartner: uuidSchema.optional(),
     /* Sobre `fecha_emision`, no sobre `fecha_creacion`: quien busca "las
        facturas de noviembre" quiere las emitidas en noviembre. */
@@ -117,8 +135,16 @@ export const crearComprobanteBody = z
     idPartner: uuidSchema,
     tipo: tipoComprobante,
     letra: letraComprobante,
-    puntoVenta,
-    numero: numeroComprobante,
+    puntoVenta: puntoVentaSchema,
+    /**
+     * Opcional SOLO para los tipos de `TIPOS_QUE_NUMERA_EL_SISTEMA`.
+     *
+     * La regla "obligatorio salvo para PPTO" no se escribe aca sino en el
+     * servicio, a proposito: un `refine` de Zod emite un issue custom, que el
+     * mapeo de codigos traduce a `invalido`, y lo que el cliente necesita es
+     * `requerido`. El servicio lo arma con ese codigo exacto.
+     */
+    numero: numeroComprobante.optional(),
     /** Sin fecha, `CURRENT_DATE` (es el default de la columna). */
     fechaEmision: z.string().date('debe ser una fecha AAAA-MM-DD').optional(),
     porcentajeDto: z.coerce.number().min(0).max(100).default(0),

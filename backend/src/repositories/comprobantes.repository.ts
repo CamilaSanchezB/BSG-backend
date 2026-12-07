@@ -23,6 +23,21 @@ import type { PoolClient } from 'pg';
 import { query } from '../config/db.js';
 
 /**
+ * La serie `(tipo, letra, punto de venta)` llego a 99999999.
+ *
+ * Vive aca y no en `utils/errors` porque ningun repositorio conoce los
+ * errores HTTP: el servicio la traduce al codigo que corresponde. Es un caso
+ * remoto, pero sin este error el INSERT reventaria contra el CHECK de la
+ * columna y el cliente veria un 500 sin explicacion.
+ */
+export class NumeracionAgotadaError extends Error {
+  constructor(mensaje: string) {
+    super(mensaje);
+    this.name = 'NumeracionAgotadaError';
+  }
+}
+
+/**
  * Expresion SQL de la etiqueta: `FC A 00001-00000042`.
  *
  * `lpad` y no el valor crudo porque la columna admite de 1 a 8 digitos: una
@@ -110,6 +125,7 @@ export interface FiltroComprobantes {
   busqueda?: string | undefined;
   tipo?: string | undefined;
   letra?: string | undefined;
+  puntoVenta?: string | undefined;
   idPartner?: string | undefined;
   desde?: string | undefined;
   hasta?: string | undefined;
@@ -251,8 +267,9 @@ export const comprobantesRepository = {
           AND ($6::date IS NULL OR c.fecha_emision >= $6::date)
           AND ($7::date IS NULL OR c.fecha_emision <= $7::date)
           AND ($8::boolean IS NULL OR (c.id_archivo IS NOT NULL) = $8::boolean)
+          AND ($9::text IS NULL OR c.punto_venta = $9)
         ORDER BY c.fecha_emision DESC, c.fecha_creacion DESC, c.id_comprobante DESC
-        LIMIT $9 OFFSET $10`,
+        LIMIT $10 OFFSET $11`,
       [
         alcance,
         patron,
@@ -262,6 +279,7 @@ export const comprobantesRepository = {
         filtro.desde ?? null,
         filtro.hasta ?? null,
         filtro.conArchivo ?? null,
+        filtro.puntoVenta ?? null,
         filtro.limite,
         filtro.desplazamiento,
       ],
@@ -413,6 +431,73 @@ export const comprobantesRepository = {
     const f = rows[0];
     if (!f) return { existe: false, idComprobanteVinculado: null };
     return { existe: true, idComprobanteVinculado: f.id_comprobante };
+  },
+
+  /**
+   * Siguiente numero de una serie `(tipo, letra, punto de venta)`.
+   *
+   * Tiene que llamarse DENTRO de la transaccion del alta, y el numero que
+   * devuelve sirve solo para el INSERT que viene inmediatamente despues.
+   *
+   * **Por que un lock explicito.** Las dos formas obvias no alcanzan:
+   *
+   *   * `SELECT max(...) FOR UPDATE` no existe: PostgreSQL rechaza
+   *     *«FOR UPDATE is not allowed with aggregate functions»*.
+   *   * `SELECT ... FOR UPDATE` sobre la fila del maximo tampoco sirve. En
+   *     READ COMMITTED, bloquear esa fila no impide que otra transaccion
+   *     INSERTE una nueva: la fila nueva no estaba en el conjunto que esta
+   *     consulta ya recorrio, asi que las dos leen el mismo maximo y las dos
+   *     calculan el mismo siguiente. Es el problema del fantasma, y un lock
+   *     de filas existentes no lo cubre.
+   *
+   * Un lock de aviso por serie si: se toma antes de leer el maximo y se
+   * suelta en el COMMIT (o en el ROLLBACK), asi que dos altas simultaneas de
+   * la misma serie se serializan y la segunda lee el maximo que ya incluye a
+   * la primera. Como se suelta tambien al abortar, un alta que falla no
+   * consume el numero: la serie no deja huecos.
+   *
+   * El primer argumento del lock es un espacio de nombres fijo, para no
+   * chocar con otro uso de locks de aviso en el sistema. `hashtext` puede
+   * colisionar entre dos series distintas; la consecuencia es que esas dos
+   * series se esperan entre si un instante, nunca un numero mal asignado:
+   * la garantia real sigue siendo `comprobantes_numeracion_uq`.
+   */
+  async siguienteNumero(
+    cliente: PoolClient,
+    serie: { tipo: string; letra: string; puntoVenta: string },
+  ): Promise<string> {
+    await cliente.query(
+      `SELECT pg_advisory_xact_lock(
+                hashtext('comprobantes.numeracion'),
+                hashtext($1 || '|' || $2 || '|' || $3))`,
+      [serie.tipo, serie.letra, serie.puntoVenta],
+    );
+
+    /* `numero::bigint` es seguro: el CHECK `comprobantes_numero_chk` garantiza
+       que la columna solo tiene digitos. Sale de un Index Only Scan sobre
+       `comprobantes_numeracion_uq`, cuyas tres primeras columnas son
+       justamente la serie. */
+    const { rows } = await cliente.query<{ siguiente: string }>(
+      `SELECT coalesce(max(numero::bigint), 0) + 1 AS siguiente
+         FROM comprobantes
+        WHERE tipo  = $1::tipo_comprobante
+          AND letra = $2::letra_comprobante
+          AND punto_venta = $3`,
+      [serie.tipo, serie.letra, serie.puntoVenta],
+    );
+
+    const siguiente = BigInt(rows[0]?.siguiente ?? '1');
+
+    /* La columna es varchar(8) con un CHECK de 1 a 8 digitos: el 100000000
+       no entra. Sin este control el INSERT fallaria con un error de base
+       crudo (500) en vez de decir que la serie se agoto. */
+    if (siguiente > 99_999_999n) {
+      throw new NumeracionAgotadaError(
+        `La numeracion de la serie ${serie.tipo} ${serie.letra} ${serie.puntoVenta} esta agotada`,
+      );
+    }
+
+    return String(siguiente).padStart(8, '0');
   },
 
   /**

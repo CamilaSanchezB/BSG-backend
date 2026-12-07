@@ -26,6 +26,7 @@ export const comprobantesController = {
         busqueda: q.busqueda,
         tipo: q.tipo,
         letra: q.letra,
+        puntoVenta: q.puntoVenta,
         idPartner: q.idPartner,
         desde: q.desde,
         hasta: q.hasta,
