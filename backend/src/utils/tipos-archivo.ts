@@ -149,3 +149,53 @@ export function extensionDe(nombre: string): string {
   if (i <= 0 || i === nombre.length - 1) return '';
   return nombre.slice(i + 1).toLowerCase();
 }
+
+/* ---------------------------------------------------------------------
+   Familias de tipo, para el filtro del explorador
+   --------------------------------------------------------------------- */
+
+/**
+ * Agrupacion por lo que el usuario entiende, no por mime exacto.
+ *
+ * El panel filtra por familia porque "planilla" es lo que la persona busca,
+ * no `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`.
+ *
+ * `csv` cae en `texto` y no en `planilla` a proposito: el panel lo
+ * previsualiza como texto plano, igual que un `.txt`, y la coherencia entre
+ * el filtro y lo que se ve al abrirlo importa mas que la taxonomia.
+ *
+ * `otro` no tiene mimes propios: es el complemento del resto. Hoy esta vacio
+ * en la practica, pero existe para que los archivos de una tanda vieja o de
+ * un tipo que se deje de aceptar no desaparezcan del explorador.
+ */
+export const FAMILIAS_ARCHIVO = ['imagen', 'documento', 'planilla', 'texto', 'otro'] as const;
+
+export type FamiliaArchivo = (typeof FAMILIAS_ARCHIVO)[number];
+
+const MIMES_POR_FAMILIA: Record<Exclude<FamiliaArchivo, 'otro'>, readonly string[]> = {
+  imagen: ['image/png', 'image/jpeg', 'image/webp'],
+  documento: [
+    'application/pdf',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  ],
+  planilla: ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+  texto: ['text/plain', 'text/csv'],
+};
+
+/** Todos los mimes clasificados; el complemento de esto es `otro`. */
+const MIMES_CONOCIDOS: readonly string[] = Object.values(MIMES_POR_FAMILIA).flat();
+
+/**
+ * Traduce una familia al par (mimes, negado) que consume el SQL.
+ *
+ * Se devuelve `negado` en lugar de armar el fragmento aqui para que la capa
+ * de datos siga siendo la unica que escribe SQL: el repositorio lo usa como
+ * `(a.mime_type = ANY($n)) <> $negado`.
+ */
+export function mimesDeFamilia(familia: FamiliaArchivo): {
+  mimes: readonly string[];
+  negado: boolean;
+} {
+  if (familia === 'otro') return { mimes: MIMES_CONOCIDOS, negado: true };
+  return { mimes: MIMES_POR_FAMILIA[familia], negado: false };
+}

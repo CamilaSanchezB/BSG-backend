@@ -6,9 +6,13 @@
  */
 import type { Request, RequestHandler, Response } from 'express';
 
-import { archivosService } from '../services/archivos.service.js';
+import { archivosService, exploradorService } from '../services/archivos.service.js';
 import { BadRequestError, UnauthorizedError } from '../utils/errors.js';
-import type { ArchivoIdParams } from '../schemas/archivos.schema.js';
+import type {
+  ArbolArchivosQuery,
+  ArchivoIdParams,
+  ListarArchivosQuery,
+} from '../schemas/archivos.schema.js';
 
 function actorDe(req: Request) {
   if (!req.usuario) throw new UnauthorizedError();
@@ -96,5 +100,38 @@ export const archivosController = {
     });
 
     archivo.flujo.pipe(res);
+  }) satisfies RequestHandler as RequestHandler,
+};
+
+/**
+ * Controlador del explorador de archivos.
+ *
+ * Separado de `archivosController` porque es otro modulo de permisos
+ * (`explorador`, no `archivos`). Ver db/migraciones/005.
+ */
+export const exploradorController = {
+  listar: (async (req, res: Response) => {
+    const q = req.query as unknown as ListarArchivosQuery;
+
+    res.json(
+      await exploradorService.listar(actorDe(req), {
+        pagina: q.pagina,
+        porPagina: q.porPagina,
+        busqueda: q.busqueda,
+        tipo: q.tipo,
+        idCliente: q.idCliente,
+        idTicket: q.idTicket,
+        origen: q.origen,
+        tipoComprobante: q.tipoComprobante,
+        desde: q.desde,
+        hasta: q.hasta,
+      }),
+    );
+  }) satisfies RequestHandler as RequestHandler,
+
+  arbol: (async (req, res: Response) => {
+    const q = req.query as unknown as ArbolArchivosQuery;
+
+    res.json(await exploradorService.arbol(actorDe(req), { idCliente: q.idCliente }));
   }) satisfies RequestHandler as RequestHandler,
 };

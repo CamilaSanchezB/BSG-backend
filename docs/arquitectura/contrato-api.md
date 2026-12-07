@@ -117,7 +117,12 @@ segundo plano.
 **efectivos** (si el usuario tiene dos roles, gana el más permisivo).
 
 Módulos posibles: `usuarios`, `partners`, `tickets`, `productos`, `precios`,
-`comprobantes`, `archivos`.
+`comprobantes`, `archivos`, `explorador`.
+
+`archivos` y `explorador` son dos módulos a propósito: `archivos` habilita
+subir y bajar el adjunto de un ticket propio (lo necesita un usuario de
+cliente), `explorador` habilita navegar el árbol de archivos de todos los
+clientes. Ver *Explorador de archivos*.
 
 ```ts
 const puede = (modulo: string, accion: 'lectura' | 'escritura') =>
@@ -987,6 +992,12 @@ igual: un 403 confirmaría que el archivo existe.
 <ARCHIVOS_RAIZ>/clientes/<codigo>_<idCliente>/tickets/<idTicket>/<idArchivo>.<ext>
 ```
 
+Esa es la ruta **en disco**, que no es la misma cosa que el árbol del
+explorador: el explorador se arma desde los vínculos en la base
+(`archivos_detalle_tickets` y `comprobantes.id_archivo`), no leyendo
+directorios, y por eso puede agrupar por tipo de comprobante sin que exista
+un directorio por tipo.
+
 En la base se guarda **solo la parte relativa**.
 
 El segmento del cliente usa el **`codigo`** del partner y no su razón social:
@@ -1002,6 +1013,190 @@ UUID.
 
 La raíz es un **volumen propio** (`bsg_archivos`), no un bind mount del
 repositorio, y no está servida estáticamente por nadie.
+
+---
+
+## Explorador de archivos
+
+Permiso **`explorador`**, que NO es `archivos`.
+
+### Por qué son dos permisos
+
+Son dos cosas distintas y hacía falta poder cerrar una sin cerrar la otra:
+
+| permiso | para qué | quién lo necesita |
+|---|---|---|
+| `archivos` | `POST /archivos`, `GET /archivos/:id` — subir y bajar el adjunto de un ticket propio | cualquiera que use la mesa de ayuda, **incluido un usuario de cliente** |
+| `explorador` | `GET /archivos`, `GET /archivos/arbol` — navegar el árbol de archivos de todos los clientes | back office |
+
+Con un solo permiso, revocarle `archivos` al rol `usuario_cliente` para
+cerrarle el explorador **le rompía la descarga de los adjuntos de sus propios
+tickets**, que el panel ya tiene andando. Separarlo es lo que permite las dos
+cosas a la vez (menor privilegio, A.5.15).
+
+Decisión del usuario: *«tiene que haber un rol que administre el acceso a este
+módulo»*. El módulo aparece en la grilla de `/roles` como cualquier otro, así
+que **quién entra se administra desde el ABM de roles, sin tocar SQL**.
+
+Reparto inicial (`db/migraciones/005-modulo-explorador.sql`):
+
+| rol | lectura | escritura |
+|---|---|---|
+| `administrador` | sí | sí |
+| `administrativo` | sí | sí |
+| `agente` | sí | no |
+| `usuario_cliente` | **no** | no |
+
+`escritura` todavía no habilita ninguna operación — ver *No hay borrado*.
+
+### El alcance está en el SQL igual
+
+Aunque hoy `usuario_cliente` no tenga el permiso, el listado y el árbol
+filtran por `partnersHabilitados` **dentro de la consulta**, con el mismo
+criterio que los tickets, y excluyen los adjuntos de notas internas para
+quien no es agente. El permiso es administrable: el día que alguien se lo
+conceda a un rol externo, el alcance tiene que estar ya puesto. Está probado
+concediéndolo a mano y verificando que el usuario de cliente sigue viendo
+solo lo suyo.
+
+### `GET /archivos`
+
+| param | tipo | default | notas |
+|---|---|---|---|
+| `pagina` | entero ≥ 1 | 1 | |
+| `porPagina` | entero 1–100 | 30 | |
+| `busqueda` | texto 1–100 | — | sobre el nombre original |
+| `tipo` | `imagen` \| `documento` \| `planilla` \| `texto` \| `otro` | — | familia, no mime exacto |
+| `origen` | `ticket` \| `comprobante` | — | de qué cuelga |
+| `idCliente` | uuid | — | |
+| `idTicket` | uuid | — | no se combina con `origen=comprobante` (400) |
+| `tipoComprobante` | `PPTO` \| `R` \| `FC` \| `FCE` \| `NC` \| `NCE` \| `ND` \| `RC` \| `OP` | — | no se combina con `origen=ticket` (400) |
+| `desde` / `hasta` | `AAAA-MM-DD` | — | sobre `fechaCreacion`, **`hasta` inclusivo** |
+
+`csv` cae en la familia **`texto`**, no en `planilla`: el panel lo
+previsualiza como texto plano igual que un `.txt`, y la coherencia entre el
+filtro y lo que se ve al abrirlo importa más que la taxonomía. `planilla` es
+solo `xlsx`.
+
+```jsonc
+// 200
+{
+  "items": [
+    {
+      "idArchivo": "uuid",
+      "nombre": "presupuesto-acme.pdf",   // el original, para mostrar
+      "mimeType": "application/pdf",
+      "tamanoBytes": 48213,
+      "fechaCreacion": "2026-12-07T12:00:00.000Z",
+      "propietario": { "idUsuario": "uuid", "nombre": "Agente Prueba" },
+      "cliente": { "idCliente": "uuid", "nombre": "ACME Prueba S.A.", "codigo": "ACMEP" },
+      "origen": "ticket",                 // ticket | comprobante
+      "ticket": { "idTicket": "uuid", "numero": "5", "titulo": "No me entra el sistema" },
+      "comprobante": null
+    },
+    {
+      "idArchivo": "uuid",
+      "nombre": "factura-test.pdf",
+      "mimeType": "application/pdf",
+      "tamanoBytes": 17,
+      "fechaCreacion": "2026-12-07T10:40:00.000Z",
+      "propietario": { "idUsuario": "uuid", "nombre": "Administrador" },
+      "cliente": { "idCliente": "uuid", "nombre": "ACME Prueba S.A.", "codigo": "ACMEP" },
+      "origen": "comprobante",
+      "ticket": null,
+      "comprobante": { "idComprobante": "uuid", "tipo": "FC", "etiqueta": "FC A 00001-00000042" }
+    }
+  ],
+  "paginacion": { "pagina": 1, "porPagina": 30, "total": 8, "totalPaginas": 1 }
+}
+```
+
+**Sin `ruta`**, como se acordó. El panel nunca construye la URL de un archivo:
+pide `GET /archivos/:id`.
+
+`cliente` nunca es `null`: un archivo que no cuelga de nada **no se lista**
+(ver abajo), así que siempre hay un cliente del que depende. `ticket` y
+`comprobante` son excluyentes y `origen` dice cuál mirar.
+
+`propietario` **sí** puede ser `null`: `archivos.id_propietario` es
+`ON DELETE SET NULL`, así que un archivo sobrevive al usuario que lo subió.
+
+### `GET /archivos/arbol`
+
+El árbol que definió el usuario:
+
+```
+<cliente>/
+  comprobantes/<tipo de comprobante>/   ← solo los tipos QUE EXISTEN
+  tickets/<idTicket>/
+```
+
+Acepta `idCliente` para traer un solo nodo. **No se pagina**: es la lista de
+carpetas a dibujar, y una carpeta a medias no sirve para navegar. Mandar
+`pagina` o `porPagina` da **400**.
+
+```jsonc
+// 200
+{
+  "items": [
+    {
+      "idCliente": "uuid",
+      "nombre": "ACME Prueba S.A.",
+      "codigo": "ACMEP",
+      "cantidadArchivos": 7,            // total del cliente
+      "comprobantes": [ { "tipo": "FC", "cantidadArchivos": 1 } ],
+      "tickets": [
+        { "idTicket": "uuid", "numero": "10", "titulo": "test", "cantidadArchivos": 2 },
+        { "idTicket": "uuid", "numero": "5",  "titulo": "No me entra el sistema",
+          "cantidadArchivos": 4 }
+      ]
+    }
+  ]
+}
+```
+
+**Solo aparecen las carpetas que existen**: un cliente sin archivos no sale
+del todo, y un cliente con solo adjuntos de tickets trae `comprobantes: []`.
+Los conteos ya respetan el alcance y la visibilidad de notas internas, así
+que para un usuario de cliente el ticket que tiene 4 archivos puede contar 3.
+
+Los `tickets` vienen por número descendente y los `comprobantes` por tipo.
+
+### No se muestran los archivos sin vincular
+
+Decisión del usuario. Son subidas abandonadas de la subida en dos pasos:
+alguien eligió un archivo y no envió el formulario. Los sigue levantando la
+limpieza por TTL (`ARCHIVOS_TTL_PENDIENTES_HORAS`, 24 por defecto).
+
+### No hay borrado
+
+Es consecuencia de dos decisiones del usuario, no un pendiente:
+
+1. solo se podrían borrar los archivos **sin vincular** — un adjunto de un
+   ticket no, porque `archivos_detalle_tickets` es `ON DELETE RESTRICT` y
+   borrarlo rompería el hilo;
+2. los archivos sin vincular **no se muestran** en el explorador.
+
+Juntas dejan al borrado sin ningún objetivo alcanzable: lo único borrable es
+justamente lo que no se lista. Así que **no se expone `DELETE /archivos/:id`**
+y el explorador no lleva botón de borrar.
+
+Si alguna vez se quiere un "desvincular y borrar", es otra funcionalidad: hay
+que decidir qué pasa con la entrada del hilo que lo mencionaba.
+
+### Las descargas ya se auditan
+
+`GET /archivos/:id` registra `accion: 'datos.exportados'` con `idUsuario`,
+`idEntidad` (el archivo), `nombre`, `ip` y `requestId` (A.8.15). No hacía
+falta agregar nada.
+
+### La rama de comprobantes está implementada pero casi vacía
+
+`comprobantes.id_archivo` ya existe en el esquema, así que el explorador la
+resuelve de verdad. Pero **el módulo de comprobantes no está implementado**:
+no hay endpoint que cree uno. `db/datos-prueba.sql` deja **una** fila de
+comprobante con su PDF para que la rama tenga contenido; fuera de eso, todo
+cliente va a traer `comprobantes: []` hasta que ese módulo exista.
 
 ---
 
@@ -1484,7 +1679,13 @@ Para que el frontend no los asuma disponibles:
 - **Coherencia partner ↔ lista**: nada impide asignarle a un partner
   `cliente` una lista de clasificación `proveedor`. Decisión del usuario de no
   validarlo por ahora; queda como deuda.
-- Módulo `comprobantes`: permisos resueltos, rutas no implementadas.
+- Módulo `comprobantes`: permisos resueltos, rutas no implementadas. El
+  explorador ya resuelve la rama `comprobantes/<tipo>` del árbol, así que se
+  va a poblar sola en cuanto ese módulo exista.
+- **Miniaturas** (`GET /archivos/:id?miniatura=true`): no implementado.
+  Mostrar veinte imágenes en la grilla del explorador baja veinte archivos
+  completos. No es urgente mientras sean capturas chicas.
 - Responden hoy: `auth` (incluidas las invitaciones), `tickets` (completo),
-  `partners` (listado + detalle), `agentes` (listado), `usuarios` (completo)
-  y `roles`.
+  `partners` (listado + detalle), `agentes` (listado), `usuarios` (completo),
+  `roles`, `archivos` (subida, descarga y explorador), `productos`,
+  `unidades` y `listas-precios`.

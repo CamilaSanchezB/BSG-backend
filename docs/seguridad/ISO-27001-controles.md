@@ -187,6 +187,7 @@ Nada de esto está hecho. Un auditor lo va a pedir.
 | Rate limit con store compartido | A.8.6 | el actual es en memoria: con más de una instancia el límite no es real |
 | **Analisis antivirus de los adjuntos** | **A.8.7** | **no existe.** El tipo se valida por contenido y la descarga va como attachment + nosniff, pero nada analiza el archivo. Que el panel no lo ejecute no alcanza: el adjunto se descarga a la maquina de alguien |
 | Tests de seguridad automatizados | A.8.29 | los controles se verificaron a mano |
+| Separación `archivos` / `explorador` | A.5.15 | **resuelto.** Eran un solo permiso, y `usuario_cliente` lo tenía con lectura y escritura: un listado sin alcance le habría mostrado los documentos de todos los demás clientes. Se partió en dos módulos (migración 005) para poder cerrar el explorador sin romperle la descarga de los adjuntos de sus propios tickets, y el alcance se aplica igual dentro del SQL |
 | SAST + análisis de dependencias en CI | A.8.8 | `npm audit` existe como script, no hay CI |
 
 ### Fuera del código
@@ -228,7 +229,7 @@ Pruebas de extremo a extremo contra el contenedor PostgreSQL real
 | 3 | Campo no declarado en el body | 400 | 400 |
 | 4 | `/tickets` sin token | 401 | 401 |
 | 5 | Login válido de agente | 200 + token | 200 |
-| 6 | Permisos efectivos del agente | según roles | `tickets:rw, archivos:rw, partners:r, precios:r, productos:r` |
+| 6 | Permisos efectivos del agente | según roles | `tickets:rw, archivos:rw, explorador:r, partners:r, precios:r, productos:r` |
 | 7 | Login de usuario de cliente | 200, `esAgente:false` | 200 |
 
 ### Aislamiento entre clientes (A.8.3)

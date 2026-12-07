@@ -168,6 +168,49 @@ SELECT t.id_ticket, a.id_usuario, v.texto, v.publico,
        );
 
 -- ---------------------------------------------------------------------
+-- Un comprobante con su PDF, para la rama `comprobantes` del explorador
+-- ---------------------------------------------------------------------
+--
+-- El modulo de comprobantes NO esta implementado: no hay endpoint que cree
+-- uno. Esta fila existe para que `GET /archivos/arbol` tenga algo que poner
+-- en `<cliente>/comprobantes/<tipo>`, que es la forma de arbol que pidio el
+-- usuario, y para que la prueba del explorador pueda verificar esa rama.
+--
+-- OJO, la limitacion: esto crea la FILA, no el archivo en disco. Hasta que
+-- alguien ponga los bytes, `GET /archivos/<id>` de este archivo va a dar
+-- 404 (el stream no encuentra la ruta). Para ponerlos en el contenedor:
+--
+--   docker compose exec -T -u node api sh -c \
+--     'mkdir -p /var/lib/basalto/archivos/clientes/ACMEP_prueba/comprobantes && \
+--      printf "%PDF-1.4 fixture\n" > \
+--        /var/lib/basalto/archivos/clientes/ACMEP_prueba/comprobantes/factura-test.pdf'
+--
+-- `tamano_bytes` tiene que coincidir con el tamano real del archivo: la
+-- descarga manda `Content-Length` desde la base, asi que si miente el cliente
+-- se queda esperando bytes que no llegan.
+INSERT INTO archivos (id_archivo, nombre, ruta, mime_type, tamano_bytes, id_propietario)
+SELECT '11111111-1111-4111-8111-111111111111',
+       'factura-test.pdf',
+       'clientes/ACMEP_prueba/comprobantes/factura-test.pdf',
+       'application/pdf',
+       17,
+       u.id_usuario
+  FROM usuarios u
+ WHERE lower(u.email) = 'admin@somosbasalto.com'
+ON CONFLICT (id_archivo) DO NOTHING;
+
+INSERT INTO comprobantes (id_comprobante, id_partner, id_archivo, tipo, letra,
+                          punto_venta, numero, total_sin_iva, total_iva)
+SELECT '22222222-2222-4222-8222-222222222222',
+       p.id_partner,
+       '11111111-1111-4111-8111-111111111111',
+       'FC', 'A', '00001', '00000042', 1000.00, 210.00
+  FROM partners p
+ WHERE p.codigo = 'ACMEP'
+ON CONFLICT (id_comprobante) DO NOTHING;
+
+
+-- ---------------------------------------------------------------------
 SELECT u.email,
        u.activo,
        (a.id_agente IS NOT NULL) AS es_agente,

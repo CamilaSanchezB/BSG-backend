@@ -8,7 +8,12 @@ export type Modulo =
   | 'productos'
   | 'precios'
   | 'comprobantes'
-  | 'archivos';
+  | 'archivos'
+  /* Separado de `archivos` a proposito: `archivos` habilita subir y bajar el
+     adjunto de un ticket propio (lo necesita un usuario de cliente),
+     `explorador` habilita navegar el arbol de archivos de todos los
+     clientes, que es back office. Ver db/migraciones/005. */
+  | 'explorador';
 
 export type Accion = 'lectura' | 'escritura';
 

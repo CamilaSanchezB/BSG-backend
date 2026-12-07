@@ -29,10 +29,20 @@ import {
 } from '../config/almacenamiento.js';
 import {
   archivosRepository,
+  exploradorRepository,
   type AdjuntoListado,
+  type ArchivoExplorador,
   type ArchivoSubido,
+  type CarpetaCliente,
+  type OrigenArchivo,
 } from '../repositories/archivos.repository.js';
-import { detectarTipo, extensionDe, EXTENSIONES_PERMITIDAS } from '../utils/tipos-archivo.js';
+import {
+  detectarTipo,
+  extensionDe,
+  mimesDeFamilia,
+  EXTENSIONES_PERMITIDAS,
+  type FamiliaArchivo,
+} from '../utils/tipos-archivo.js';
 import { BadRequestError, NotFoundError } from '../utils/errors.js';
 import { auditar } from '../utils/audit.js';
 import { logger } from '../utils/logger.js';
@@ -305,3 +315,128 @@ export const archivosService = {
     return borrados;
   },
 };
+
+/**
+ * Servicio del explorador de archivos.
+ *
+ * Esta en su propio objeto y no en `archivosService` porque es otro modulo de
+ * permisos: `archivos` habilita subir y bajar el adjunto de un ticket propio,
+ * `explorador` habilita navegar el arbol de archivos de todos los clientes.
+ * Ver db/migraciones/005-modulo-explorador.sql.
+ *
+ * Lo que NO hace, y es deliberado:
+ *
+ *   * no devuelve `ruta` -- el panel nunca construye la URL de un archivo,
+ *     pide `GET /archivos/:id`. Es lo que permite mover el almacenamiento sin
+ *     tocar el frontend, y evita publicar la estructura del disco;
+ *   * no lista los archivos sin vincular (decision del usuario). Los sigue
+ *     levantando la limpieza por TTL;
+ *   * no borra. Ver el comentario al pie.
+ */
+
+/** Cuantos clientes puede pedir el arbol antes de que convenga paginar. */
+const AVISO_ARBOL_CLIENTES = 200;
+
+export const exploradorService = {
+  async listar(
+    usuario: UsuarioAutenticado,
+    entrada: {
+      pagina: number;
+      porPagina: number;
+      busqueda?: string | undefined;
+      tipo?: FamiliaArchivo | undefined;
+      idCliente?: string | undefined;
+      idTicket?: string | undefined;
+      origen?: OrigenArchivo | undefined;
+      tipoComprobante?: string | undefined;
+      desde?: string | undefined;
+      hasta?: string | undefined;
+    },
+  ): Promise<{
+    items: ArchivoExplorador[];
+    paginacion: { pagina: number; porPagina: number; total: number; totalPaginas: number };
+  }> {
+    const familia = entrada.tipo ? mimesDeFamilia(entrada.tipo) : null;
+
+    const { total, items } = await exploradorRepository.listar({
+      partnersHabilitados: usuario.partnersHabilitados,
+      esAgente: usuario.idAgente !== null,
+      busqueda: entrada.busqueda,
+      ...(familia ? { mimes: familia.mimes } : {}),
+      mimesNegado: familia?.negado ?? false,
+      idCliente: entrada.idCliente,
+      idTicket: entrada.idTicket,
+      origen: entrada.origen,
+      tipoComprobante: entrada.tipoComprobante,
+      desde: entrada.desde,
+      hasta: entrada.hasta,
+      limite: entrada.porPagina,
+      desplazamiento: (entrada.pagina - 1) * entrada.porPagina,
+    });
+
+    return {
+      items,
+      paginacion: {
+        pagina: entrada.pagina,
+        porPagina: entrada.porPagina,
+        total,
+        totalPaginas: Math.ceil(total / entrada.porPagina),
+      },
+    };
+  },
+
+  /**
+   * El arbol de carpetas:
+   *
+   *   <cliente>/
+   *     comprobantes/<tipo>/   (solo los tipos que existen)
+   *     tickets/<id>/
+   *
+   * No se pagina: es la lista de carpetas a dibujar, y una carpeta a medias
+   * no sirve para navegar. El volumen esta acotado por la cantidad de
+   * clientes con archivos. Si eso crece, se avisa en el log antes de que se
+   * vuelva un problema de respuesta.
+   */
+  async arbol(
+    usuario: UsuarioAutenticado,
+    entrada: { idCliente?: string | undefined },
+  ): Promise<{ items: CarpetaCliente[] }> {
+    const items = await exploradorRepository.arbol({
+      partnersHabilitados: usuario.partnersHabilitados,
+      esAgente: usuario.idAgente !== null,
+      mimesNegado: false,
+      idCliente: entrada.idCliente,
+      /* El arbol no se pagina, pero el repositorio comparte la firma con el
+         listado. Un limite alto y explicito es mejor que ninguno: si algun
+         dia hay mas, se corta en lugar de volcar la tabla entera. */
+      limite: 10_000,
+      desplazamiento: 0,
+    });
+
+    if (items.length >= AVISO_ARBOL_CLIENTES) {
+      log.warn(
+        { clientes: items.length },
+        'el arbol de archivos crecio: conviene paginarlo por cliente',
+      );
+    }
+
+    return { items };
+  },
+};
+
+/* ---------------------------------------------------------------------
+   NO HAY BORRADO EN EL EXPLORADOR
+   ---------------------------------------------------------------------
+
+   El usuario definio que (a) solo se podrian borrar los archivos SIN
+   VINCULAR, porque `archivos_detalle_tickets` es ON DELETE RESTRICT y borrar
+   un adjunto romperia el hilo del ticket, y (b) los archivos sin vincular no
+   se muestran en el explorador.
+
+   Juntas dejan al borrado sin ningun objetivo alcanzable: lo unico borrable
+   es justamente lo que no se lista. Asi que no se expone
+   `DELETE /archivos/:id`.
+
+   Si en algun momento se quiere un "desvincular y borrar", es otra
+   operacion: hay que decidir que pasa con la entrada del hilo que lo
+   mencionaba.  */

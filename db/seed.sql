@@ -22,7 +22,13 @@ INSERT INTO modulos (codigo, descripcion, orden) VALUES
   ('productos',    'Productos y servicios',     40),
   ('precios',      'Listas de precios',         50),
   ('comprobantes', 'Comprobantes y facturacion',60),
-  ('archivos',     'Archivos adjuntos',         70)
+  ('archivos',     'Archivos adjuntos',         70),
+  -- `archivos` gobierna subir y bajar el adjunto de un ticket propio, que lo
+  -- necesita cualquiera que use la mesa de ayuda. `explorador` gobierna
+  -- navegar el arbol de archivos de TODOS los clientes, que es back office.
+  -- Son dos permisos porque son dos cosas: cerrar el explorador no tiene que
+  -- romperle la descarga de adjuntos a un usuario de cliente (A.5.15).
+  ('explorador',   'Explorador de archivos',    80)
 ON CONFLICT (codigo) DO NOTHING;
 
 
@@ -65,7 +71,10 @@ FROM roles r
 JOIN permisos p ON true
 JOIN modulos  m ON m.id_modulo = p.id_modulo
 WHERE r.nombre = 'agente'
-  AND m.codigo IN ('tickets', 'archivos', 'partners', 'productos', 'precios')
+  AND m.codigo IN ('tickets', 'archivos', 'partners', 'productos', 'precios',
+                   -- solo lectura: ya ve los adjuntos de los tickets que
+                   -- atiende, el explorador no le agrega alcance nuevo
+                   'explorador')
 ON CONFLICT (id_rol, id_permiso) DO NOTHING;
 
 -- Administrativo: escribe en el circuito comercial; lee tickets.
@@ -78,7 +87,8 @@ FROM roles r
 JOIN permisos p ON true
 JOIN modulos  m ON m.id_modulo = p.id_modulo
 WHERE r.nombre = 'administrativo'
-  AND m.codigo IN ('partners', 'productos', 'precios', 'comprobantes', 'archivos', 'tickets')
+  AND m.codigo IN ('partners', 'productos', 'precios', 'comprobantes', 'archivos', 'tickets',
+                   'explorador')
 ON CONFLICT (id_rol, id_permiso) DO NOTHING;
 
 -- Usuario cliente: solo tickets y adjuntos.
@@ -112,7 +122,7 @@ DELETE FROM roles_permisos rp
    AND rp.id_permiso = p.id_permiso
    AND p.id_modulo = m.id_modulo
    AND r.nombre = 'usuario_cliente'
-   AND m.codigo = 'partners';
+   AND m.codigo IN ('partners', 'explorador');
 
 
 -- ---------------------------------------------------------------------
@@ -156,6 +166,10 @@ ON CONFLICT (codigo) DO NOTHING;
 -- ---------------------------------------------------------------------
 -- Lista de precios base
 -- ---------------------------------------------------------------------
-INSERT INTO listas_precios (codigo, descripcion, valor_um) VALUES
-  ('BASE', 'Lista base', 1.00)
+--
+-- `clasificacion` la agrego la migracion 004 como NOT NULL, asi que el seed
+-- tiene que nombrarla o deja de ser re-ejecutable. BASE es de venta: es la
+-- lista que se le asigna a un partner cliente.
+INSERT INTO listas_precios (codigo, descripcion, clasificacion, valor_um) VALUES
+  ('BASE', 'Lista base', 'cliente', 1.00)
 ON CONFLICT (codigo) DO NOTHING;
