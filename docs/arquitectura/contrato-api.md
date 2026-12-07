@@ -562,18 +562,17 @@ Todo lo del listado más `fechaActualizacion`, los **permisos efectivos**
 
 **404** si no existe.
 
-### `GET /roles`
+### Roles
 
-Catálogo de roles asignables. No es un enum fijo en código: sale de la tabla.
+El catálogo y su ABM completo están en la sección **Roles y permisos**.
 
-```jsonc
-{ "items": [ { "idRol": "uuid", "nombre": "administrador", "descripcion": "Acceso total al sistema" } ] }
-```
-
-Hoy hay cuatro: `administrador`, `administrativo`, `agente`,
-`usuario_cliente`. En el alta y la edición los roles se mandan **por nombre**,
-no por UUID: `roles.nombre` es único y estable, y es lo que ya devuelve
+En el alta y la edición de usuarios los roles se mandan **por nombre**, no por
+UUID: `roles.nombre` es único y estable, y es lo que ya devuelve
 `usuario.roles` en el login.
+
+**No es una lista fija.** Un rol creado desde el ABM se puede asignar de
+inmediato, sin desplegar nada. Si mandás un nombre que no existe: **400**
+`valor_no_permitido` en `roles.<i>`, con `opciones` = los roles que sí existen.
 
 ### `POST /usuarios`
 
@@ -698,6 +697,174 @@ normalmente con la clave que acaba de definir, por `POST /auth/login`.
 
 Verificado: tras el canje la clave vieja no sirve y la nueva sí; reusar el
 token da 401.
+
+---
+
+## Roles y permisos
+
+ABM completo. Todo requiere permiso sobre el módulo `usuarios`: `lectura` para
+consultar, `escritura` para crear, editar y borrar. **Administrar roles *es*
+administrar accesos**, así que no son dos permisos distintos.
+
+### `GET /roles`
+
+Sin parámetros y sin paginación: los roles son pocos y la pantalla los quiere
+todos.
+
+```jsonc
+// 200
+{
+  "items": [
+    {
+      "idRol": "uuid",
+      "nombre": "administrador",        // identificador estable, NO editable
+      "descripcion": "Acceso total al sistema",
+      "esDelSistema": true,             // no se borra ni se renombra
+      "cantidadUsuarios": 2,            // activos E inactivos
+      "fechaActualizacion": "2026-12-06T12:00:00.000Z",  // testigo del PATCH
+      "permisos": [
+        { "modulo": "usuarios",     "lectura": true, "escritura": true },
+        { "modulo": "partners",     "lectura": true, "escritura": true },
+        { "modulo": "tickets",      "lectura": true, "escritura": true },
+        { "modulo": "productos",    "lectura": true, "escritura": true },
+        { "modulo": "precios",      "lectura": true, "escritura": true },
+        { "modulo": "comprobantes", "lectura": true, "escritura": true },
+        { "modulo": "archivos",     "lectura": true, "escritura": true }
+      ]
+    }
+  ]
+}
+```
+
+**`permisos[]` viene siempre completo**, con los módulos en `false` incluidos.
+Sale de la tabla `modulos` con un `LEFT JOIN`, así que es el catálogo de
+módulos *y* la matriz en la misma llamada: no hay una segunda fuente con la que
+desincronizarse, y el día que se agregue un módulo la matriz lo dibuja sola.
+No hace falta un `GET /modulos` ni un `?incluirPermisos`.
+
+**`cantidadUsuarios` cuenta activos e inactivos.** Contar solo activos haría
+que un rol "sin usuarios" se pueda borrar mientras hay cuentas inactivas que lo
+referencian, y reactivar una de esas cuentas la dejaría sin roles.
+
+### `GET /roles/:id`
+
+Exactamente el mismo objeto que un item del listado, no un superset.
+**404** si no existe, **400** `uuid_invalido` si el id no es un UUID.
+
+### `POST /roles`
+
+```jsonc
+{
+  "nombre": "facturacion",             // ^[a-z][a-z0-9_]{2,39}$, único (case-insensitive)
+  "descripcion": "Emite y consulta comprobantes",   // 3 a 200
+  "permisos": [ /* la matriz; los módulos omitidos quedan en false */ ]
+}
+```
+
+**201** `{ "idRol": "uuid" }` + header `Location`. Solo el id, igual que
+`POST /tickets` y `POST /usuarios`.
+
+| situación | respuesta |
+|---|---|
+| nombre fuera del patrón | **400** `formato_invalido` |
+| nombre ya existe | **409** con el nombre en el `mensaje` |
+| `escritura: true` con `lectura: false` | **400**, campo `permisos.<i>.escritura` |
+| módulo inexistente | **400** `valor_no_permitido`, campo `permisos.<i>.modulo`, con `opciones` = módulos válidos |
+| campo no declarado | **400** `campo_no_permitido` |
+| conceder un permiso que no tenés | **403** `escalada_privilegio` (ver abajo) |
+
+**Grafía de `campos[].campo` dentro de arrays: `permisos.3.escritura`** —
+notación con punto e índice numérico, sin corchetes. Es lo que ya produce el
+middleware de validación para cualquier array, así que vale igual para
+`roles.0` en `POST /usuarios`.
+
+### `PATCH /roles/:id`
+
+```jsonc
+{
+  "descripcion": "...",                               // opcional
+  "permisos": [ /* la matriz completa */ ],           // opcional
+  "fechaActualizacion": "2026-12-06T12:00:00.000Z"    // testigo, opcional
+}
+```
+
+Al menos uno de `descripcion` o `permisos`; un PATCH vacío da **400**.
+Devuelve **200** con el rol completo.
+
+- **`nombre` no existe en este cuerpo.** Mandarlo da **400**
+  `campo_no_permitido`. El nombre es el identificador en uso (viaja en
+  `POST /usuarios`, en `GET /usuarios?rol=` y en `usuario.roles`), y el panel
+  reconoce al rol administrador por su nombre para deshabilitar las casillas de
+  auto-bloqueo: renombrarlo apagaría esa guarda sin ningún error visible.
+- **`permisos` reemplaza el conjunto completo**, no fusiona.
+- **Editar los permisos de un rol del sistema da 200**: es el caso normal. Lo
+  único prohibido en un rol del sistema es renombrarlo y borrarlo.
+- **Concurrencia**: mismo mecanismo que tickets. Mandá el
+  `fechaActualizacion` que trajo el rol; si alguien lo modificó en el medio,
+  **409**. Si lo omitís, gana el último que escribe. El `UPDATE` corre siempre,
+  así que un cambio que solo toca la matriz también invalida el testigo.
+
+#### Los dos 403, y cómo distinguirlos
+
+Ambos son `codigo: "NO_AUTORIZADO"`, así que el panel no puede diferenciarlos
+por ahí. **Traen `campos[]`** —es la única forma— y se distinguen por
+`campos[0].codigo`:
+
+| `campos[0].codigo` | qué pasó |
+|---|---|
+| *(sin `campos`)* | no tenés `usuarios:escritura`. El 403 genérico de siempre |
+| `auto_bloqueo` | el cambio te dejaría sin `usuarios:escritura` efectivo |
+| `escalada_privilegio` | intentaste conceder un permiso que vos no tenés |
+
+```jsonc
+// 403 auto-bloqueo
+{
+  "error": {
+    "codigo": "NO_AUTORIZADO",
+    "mensaje": "Ese cambio te dejaria sin acceso a la administracion de usuarios, y nadie podria devolvertelo.",
+    "requestId": "...",
+    "campos": [ { "campo": "permisos", "codigo": "auto_bloqueo", "problema": "..." } ]
+  }
+}
+```
+
+**Cómo se evalúa el auto-bloqueo**: se simula la matriz propuesta sobre *todos*
+los roles del usuario que pide el cambio y se recalculan sus permisos
+efectivos. Si el resultado lo deja sin `usuarios:escritura`, 403. Quitarle
+`usuarios:escritura` al rol `administrador` es inofensivo —y se permite— para
+quien además tiene otro rol que se lo concede. Si el actor no tiene el rol que
+está editando, la guarda no se aplica.
+
+No cubre dejar a **otro** administrador sin acceso. Una guarda global
+("siempre al menos un usuario activo con `usuarios:escritura`") sería más
+fuerte y queda pendiente.
+
+### `DELETE /roles/:id`
+
+**204** sin cuerpo.
+
+| situación | respuesta |
+|---|---|
+| es un rol del sistema | **409** con el nombre en el `mensaje` |
+| tiene usuarios asignados | **409**, con la cantidad: `El rol "x" tiene 3 usuarios asignados. Reasignalos antes de borrarlo.` |
+| no existe | **404** |
+
+Los dos impedimentos son **409 y no 403** a propósito: no dependen de quién
+pide —están prohibidos para todos, por el estado del recurso— y los dos
+necesitan explicarse con un texto propio, que es algo que solo `CONFLICTO`
+puede hacer.
+
+Borrado **físico**. El asiento de auditoría guarda el nombre y la matriz que
+tenía, así que el historial no queda apuntando a nada.
+
+### Auditoría
+
+`rol.creado`, `rol.modificado` y `rol.eliminado` se registran con: id y
+**email** del actor, `idRol`, `nombre`, el **diff de la matriz** (`{ modulo,
+desde, hacia }` con notación `rw`/`r-`/`--`), el `requestId` y la marca de
+tiempo UTC. Vive en el log estructurado (`canal: "auditoria"`), no en una tabla
+— que ese destino sea append-only con retención definida sigue pendiente y está
+anotado en `docs/seguridad/ISO-27001-controles.md`.
 
 ---
 

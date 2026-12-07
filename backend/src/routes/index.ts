@@ -10,7 +10,8 @@ import { authRouter } from './auth.routes.js';
 import { ticketsRouter } from './tickets.routes.js';
 import { partnersRouter } from './partners.routes.js';
 import { agentesRouter } from './agentes.routes.js';
-import { rolesRouter, usuariosRouter } from './usuarios.routes.js';
+import { usuariosRouter } from './usuarios.routes.js';
+import { rolesRouter } from './roles.routes.js';
 import { dbSaludable } from '../config/db.js';
 
 export const apiRouter = Router();

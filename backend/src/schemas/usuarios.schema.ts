@@ -10,13 +10,22 @@ import { z } from 'zod';
 
 export const uuidSchema = z.string().uuid('debe ser un UUID valido');
 
-/** Nombres de rol, que son la clave natural de `roles.nombre` (UNIQUE). */
-export const nombreRol = z.enum([
-  'administrador',
-  'administrativo',
-  'agente',
-  'usuario_cliente',
-]);
+/**
+ * Nombre de rol: la clave natural de `roles.nombre` (UNIQUE).
+ *
+ * Se valida solo el FORMATO aqui, no la lista de valores. Un enum fijo en el
+ * codigo haria que un rol creado desde el ABM no se pudiera asignar hasta
+ * desplegar el backend, que es exactamente el acoplamiento que el panel pidio
+ * evitar con los modulos. La existencia se comprueba contra la tabla `roles`
+ * en el servicio, que devuelve 400 con el nombre del rol inexistente.
+ */
+export const nombreRol = z
+  .string()
+  .trim()
+  .regex(
+    /^[a-z][a-z0-9_]{2,39}$/,
+    'tiene que empezar con minuscula y usar solo minusculas, digitos y _ (3 a 40)',
+  );
 
 export const listarUsuariosQuery = z
   .object({
@@ -45,8 +54,10 @@ export const crearUsuarioBody = z
   .object({
     email: z.string().trim().toLowerCase().email().max(254),
     nombre: z.string().trim().min(2).max(120),
-    /** Al menos un rol: un usuario sin roles no puede hacer nada. */
-    roles: z.array(nombreRol).min(1).max(4),
+    /* Al menos un rol: un usuario sin roles no puede hacer nada. El tope de
+       20 es arbitrario pero acotado: antes era 4 porque habia 4 roles fijos,
+       y con el ABM publicado esa cuenta ya no vale. */
+    roles: z.array(nombreRol).min(1).max(20),
     /** true = usuario interno que atiende tickets (fila en `agentes`). */
     esAgente: z.boolean().default(false),
     /** Partners sobre los que se habilita, para usuarios de cliente. */
@@ -77,7 +88,7 @@ export const actualizarUsuarioBody = z
   .object({
     nombre: z.string().trim().min(2).max(120).optional(),
     activo: z.boolean().optional(),
-    roles: z.array(nombreRol).min(1).max(4).optional(),
+    roles: z.array(nombreRol).min(1).max(20).optional(),
     esAgente: z.boolean().optional(),
     idClientes: z.array(uuidSchema).max(50).optional(),
   })

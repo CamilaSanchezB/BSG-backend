@@ -134,6 +134,7 @@ export const usuariosService = {
       throw new ConflictError('Ya existe un usuario con ese email');
     }
 
+    await this.validarRoles(entrada.roles);
     await this.validarClientes(entrada.idClientes);
 
     const { token, tokenHash } = nuevoToken();
@@ -264,6 +265,10 @@ export const usuariosService = {
 
     if (esSiMismo && entrada.activo === false) {
       throw new ForbiddenError('No podes desactivar tu propio usuario');
+    }
+
+    if (entrada.roles !== undefined) {
+      await this.validarRoles(entrada.roles);
     }
 
     if (esSiMismo && entrada.roles !== undefined) {
@@ -410,15 +415,37 @@ export const usuariosService = {
 
   // -------------------------------------------------------------------------
 
-  /** true si alguno de esos roles concede escritura sobre `usuarios`. */
-  async rolesConcedenUsuarios(roles: string[]): Promise<boolean> {
+  /**
+   * Los roles indicados tienen que existir en el catalogo.
+   *
+   * Se comprueba contra la tabla y no contra un enum del codigo: el ABM de
+   * roles permite crear roles nuevos y tienen que poder asignarse sin
+   * desplegar el backend.
+   */
+  async validarRoles(roles: string[]): Promise<void> {
     const catalogo = await usuariosAdminRepository.catalogoRoles();
     const existentes = new Set(catalogo.map((r) => r.nombre));
-    for (const r of roles) {
-      if (!existentes.has(r)) {
-        throw new BadRequestError(`El rol "${r}" no existe`);
-      }
+
+    const faltantes = roles
+      .map((nombre, i) => ({ nombre, i }))
+      .filter(({ nombre }) => !existentes.has(nombre));
+
+    if (faltantes.length > 0) {
+      throw new BadRequestError(
+        'Hay roles que no existen',
+        faltantes.map(({ nombre, i }) => ({
+          campo: `roles.${i}`,
+          codigo: 'valor_no_permitido' as const,
+          problema: `el rol "${nombre}" no existe`,
+          opciones: catalogo.map((r) => r.nombre),
+        })),
+      );
     }
+  },
+
+  /** true si alguno de esos roles concede escritura sobre `usuarios`. */
+  async rolesConcedenUsuarios(roles: string[]): Promise<boolean> {
+    await this.validarRoles(roles);
     /* Se consulta el permiso efectivo en la base en lugar de asumir que
        "administrador" es el unico rol que administra usuarios: si manana se
        crea otro rol con ese permiso, esto sigue siendo correcto. */

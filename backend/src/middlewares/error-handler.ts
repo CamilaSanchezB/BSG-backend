@@ -52,9 +52,15 @@ export const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
     const cuerpo: CuerpoError = {
       error: { codigo: err.codigo, mensaje: err.message, requestId },
     };
-    /* La lista de campos invalidos si es util para el cliente; el resto del
-       detalle interno, no. */
-    if (err.status === 400 && err.detalleInterno !== undefined) {
+    /* La lista de campos si es util para el cliente; el resto del detalle
+       interno, no.
+       Se expone en 400 (validacion) y en 403: un 403 llega al usuario como un
+       texto fijo, asi que `campos[].codigo` es lo unico que le permite al
+       cliente distinguir "no tenes permiso" de "no podes quitarte esto". */
+    if (
+      (err.status === 400 || err.status === 403) &&
+      Array.isArray(err.detalleInterno)
+    ) {
       cuerpo.error.campos = err.detalleInterno;
     }
 

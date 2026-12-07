@@ -42,10 +42,18 @@ export class UnauthorizedError extends AppError {
   }
 }
 
-/** 403: sabemos quien sos y no te alcanza. */
+/**
+ * 403: sabemos quien sos y no te alcanza.
+ *
+ * Admite `campos` porque no todos los 403 son iguales y el cliente necesita
+ * distinguirlos: "no tenes el permiso" y "tenes el permiso y justamente por
+ * eso no te lo podes quitar" llegan con el mismo codigo NO_AUTORIZADO, y el
+ * panel muestra un texto fijo para ese codigo. El `codigo` de cada campo es
+ * lo que le permite escribir el mensaje preciso.
+ */
 export class ForbiddenError extends AppError {
-  constructor(mensaje = 'No autorizado') {
-    super(403, 'NO_AUTORIZADO', mensaje);
+  constructor(mensaje = 'No autorizado', campos?: unknown) {
+    super(403, 'NO_AUTORIZADO', mensaje, { detalleInterno: campos });
   }
 }
 

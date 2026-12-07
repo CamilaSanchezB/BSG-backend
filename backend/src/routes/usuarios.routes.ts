@@ -57,15 +57,3 @@ usuariosRouter.post(
   validate({ params: usuarioIdParams }),
   usuariosController.reenviarInvitacion,
 );
-
-/**
- * Catalogo de roles asignables.
- *
- * Router propio para montarlo en /roles, pero el permiso es el del modulo
- * usuarios: quien no administra usuarios no tiene por que conocer la grilla
- * de roles del sistema.
- */
-export const rolesRouter = Router();
-
-rolesRouter.use(authenticate);
-rolesRouter.get('/', authorize('usuarios', 'lectura'), usuariosController.roles);

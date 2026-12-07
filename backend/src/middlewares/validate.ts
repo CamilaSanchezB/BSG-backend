@@ -37,6 +37,10 @@ export type CodigoValidacion =
   | 'formato_invalido'
   | 'valor_no_permitido'
   | 'campo_no_permitido'
+  /* El cambio dejaria a quien lo pide sin la capacidad de deshacerlo. */
+  | 'auto_bloqueo'
+  /* Intento de conceder un permiso que quien lo pide no tiene. */
+  | 'escalada_privilegio'
   | 'invalido';
 
 export interface CampoInvalido {
