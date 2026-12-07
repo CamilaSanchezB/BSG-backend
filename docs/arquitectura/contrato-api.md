@@ -1005,6 +1005,204 @@ repositorio, y no está servida estáticamente por nadie.
 
 ---
 
+## Productos
+
+Permiso `productos`: `lectura` para consultar, `escritura` para crear y editar.
+
+### Las tres marcas son booleanos JSON de verdad
+
+`compra`, `venta` e `inventario` llegan como `true` / `false`, **nunca** como
+`"0"` / `"1"` ni `0` / `1`.
+
+Esto hay que decirlo porque en la base eran `BIT(1)` hasta la migración 003.
+`BIT` en PostgreSQL es una cadena de bits, y el driver de Node la entrega como
+la **cadena** `"0"`, con lo cual `Boolean("0") === true`: todos los productos
+habrían aparecido marcados en las tres, sin un solo error en ningún log. Se
+migraron a `BOOLEAN`, así que el problema no está tapado en el mapeo — no
+existe.
+
+En la **entrada** también son booleanos estrictos: mandar `"1"` o `1` da
+**400** `tipo_invalido`. Aceptar las formas laxas reintroduciría el mismo bug
+por el lado del cliente.
+
+### `GET /productos`
+
+| param | tipo | default | notas |
+|---|---|---|---|
+| `pagina` | entero ≥ 1 | 1 | |
+| `porPagina` | entero 1–100 | 20 | |
+| `busqueda` | texto 1–100 | — | sobre código **y** descripción |
+| `activo` | `true` \| `false` | — | sin filtro muestra activos e inactivos |
+| `tipo` | `articulo` \| `servicio` | — | |
+| `compra` | `true` \| `false` | — | |
+| `venta` | `true` \| `false` | — | |
+| `inventario` | `true` \| `false` | — | |
+
+```jsonc
+// 200
+{
+  "items": [
+    {
+      "idProducto": "uuid",
+      "codigo": "SRV-001",
+      "descripcion": "Soporte mensual",
+      "tipo": "servicio",
+      "activo": true,
+      "compra": false,
+      "venta": true,
+      "inventario": false,
+      "unidadMedida": {
+        "idUnidad": "uuid",
+        "codigo": "mes",
+        "descripcion": "Mes",
+        "simbolo": "mes"
+      },
+      "vecesFacturado": 0,
+      "fechaCreacion": "2026-12-07T02:00:00.000Z",
+      "fechaActualizacion": "2026-12-07T02:00:00.000Z"
+    }
+  ],
+  "paginacion": { "pagina": 1, "porPagina": 20, "total": 1, "totalPaginas": 1 }
+}
+```
+
+**`unidadMedida` es un objeto, no un string.** Es consecuencia de que las
+unidades pasaron a ser un catálogo con FK. En el alta y la edición se manda
+`idUnidadMedida` (uuid).
+
+**`vecesFacturado`** es cuántas veces el producto aparece en un comprobante.
+Sirve para avisarle al usuario antes de que cambie un código que ya salió
+impreso en un documento.
+
+### `GET /productos/:id`
+
+El mismo objeto. **404** si no existe, **400** si el id no es un UUID.
+
+### `POST /productos`
+
+```jsonc
+{
+  "codigo": "SRV-001",              // 2-15, ^[A-Za-z0-9][A-Za-z0-9._-]*$, único
+  "descripcion": "Soporte mensual", // 2-500
+  "tipo": "servicio",               // default servicio
+  "idUnidadMedida": "uuid",         // obligatorio, del catálogo
+  "compra": false,                  // default false
+  "venta": true,
+  "inventario": false
+}
+```
+
+**201** `{ "idProducto": "uuid" }` + header `Location`.
+
+Dos reglas de negocio:
+
+- **Un servicio no se stockea.** `tipo: "servicio"` con `inventario: true` da
+  **400**, con el error apuntando a la casilla. También hay un `CHECK` en la
+  base (`productos_servicio_inventario_chk`), así que ninguna consulta directa
+  puede dejar la fila en ese estado.
+- **Al menos una de las tres marcas.** Un producto que no es de compra, ni de
+  venta, ni de inventario no entra en un comprobante ni en una lista de
+  precios: no se puede usar en ningún lado. Da **400**. Esta regla vive solo en
+  la API y no en la base, para que un futuro estado de borrador no necesite
+  otra migración.
+
+| situación | respuesta |
+|---|---|
+| código ya existe | **409** con el código en el `mensaje` |
+| `idUnidadMedida` inexistente o dada de baja | **400** en `idUnidadMedida` |
+| código fuera del patrón o de largo | **400** `formato_invalido` / `max_longitud` |
+| campo no declarado | **400** `campo_no_permitido` |
+
+### `PATCH /productos/:id`
+
+Todos los campos del alta son opcionales, más `activo`. Al menos uno; un PATCH
+vacío da **400**. Devuelve **200** con el producto completo.
+
+**`codigo` SÍ es editable.** A diferencia del nombre de rol, acá la FK de
+`detalle_comprobantes` es por `id_producto`, así que renombrar no rompe
+integridad referencial. Un error de tipeo en un código es común y sin esto no
+habría forma de corregirlo. El cambio queda auditado con el antes, el después
+y el `vecesFacturado` del momento — mirá ese campo antes de ofrecer la
+edición, porque un comprobante ya emitido puede mostrar el código viejo
+impreso.
+
+**Las dos reglas se evalúan sobre el estado resultante**, no sobre lo que vino
+en el cuerpo: un PATCH que solo manda `tipo: "servicio"` sobre un producto que
+ya tenía `inventario: true` también se rechaza.
+
+**Concurrencia**: mismo mecanismo que tickets y roles. Mandá el
+`fechaActualizacion` que trajo el producto; si alguien lo modificó en el medio,
+**409**.
+
+### No hay `DELETE /productos/:id`
+
+Decisión del esquema, no un olvido:
+
+- `detalle_comprobantes` es `ON DELETE RESTRICT`: un producto ya facturado no
+  se puede borrar, y el usuario recibiría un error de base crudo.
+- `productos_listas_precios` es `ON DELETE CASCADE`: borrar un producto le
+  borraría **todos** sus precios históricos sin preguntar.
+
+La baja es lógica: `PATCH { "activo": false }`.
+
+---
+
+## Unidades de medida
+
+Catálogo cerrado con FK, no texto libre. Sin catálogo conviven `unidad`,
+`Unidad`, `u.`, `UN` y `UNIDAD` en la misma columna y después no hay forma de
+agrupar ni totalizar sin limpiar los datos a mano.
+
+Comparten el permiso de `productos`: administrar las unidades es parte de
+administrar productos.
+
+### `GET /unidades`
+
+Query: `soloActivas` (`true` \| `false`, default `false` — vienen todas).
+Sin paginación.
+
+```jsonc
+{
+  "items": [
+    { "idUnidad": "uuid", "codigo": "kg", "descripcion": "Kilogramo",
+      "simbolo": "kg", "orden": 50, "activo": true,
+      "esDelSistema": true, "cantidadProductos": 3,
+      "fechaActualizacion": "2026-12-07T02:00:00.000Z" }
+  ]
+}
+```
+
+Vienen 15 sembradas: `unidad`, `hora`, `dia`, `mes`, `kg`, `g`, `litro`,
+`metro`, `m2`, `m3`, `km`, `caja`, `pack`, `licencia`, `usuario`.
+
+`simbolo` es la abreviatura para mostrar junto a una cantidad ("12 kg").
+
+### `POST /unidades` · `PATCH /unidades/:id` · `DELETE /unidades/:id`
+
+```jsonc
+{ "codigo": "tonelada",      // ^[a-z][a-z0-9_]{0,14}$, único (case-insensitive)
+  "descripcion": "Tonelada", // 2-60
+  "simbolo": "t",            // 1-10
+  "orden": 55 }              // default 0
+```
+
+El PATCH acepta además `activo` y `fechaActualizacion` (mismo testigo de
+concurrencia).
+
+`esDelSistema` marca las 15 del seed. En ellas:
+
+- **el código no se cambia** → **409**. Hay productos y documentos que las
+  nombran, y el seed las volvería a crear con el código original en la
+  próxima aplicación, con lo cual quedarían dos.
+- **la descripción y el símbolo sí se editan** → 200.
+- **no se borran** → **409**. Se dan de baja con `activo: false`.
+
+`DELETE` da **409** si la unidad **la usan productos**, con la cantidad en el
+mensaje: sin ese guarda, la FK `productos_unidad_fk` (RESTRICT) devolvería un
+error de base crudo.
+
+---
+
 ## `GET /health`
 
 **200** `{"estado":"ok"}` · **503** `{"estado":"degradado"}` si la base no
@@ -1145,8 +1343,11 @@ Para que el frontend no los asuma disponibles:
   suya, y da 409 en cualquier otro caso.
 - **Cambio de contraseña** por el propio usuario: tampoco existe todavía.
 - **Análisis antivirus de los adjuntos**: no existe. Hallazgo abierto.
-- Módulos `productos`, `precios` y `comprobantes`: permisos resueltos, rutas
-  no implementadas.
+- **No hay tablas de stock.** `inventario` es hoy solo una marca de
+  intención: no hay existencias, depósitos ni movimientos detrás. No prometas
+  un stock en la pantalla.
+- Módulos `precios` y `comprobantes`: permisos resueltos, rutas no
+  implementadas.
 - Responden hoy: `auth` (incluidas las invitaciones), `tickets` (completo),
   `partners` (listado + detalle), `agentes` (listado), `usuarios` (completo)
   y `roles`.
