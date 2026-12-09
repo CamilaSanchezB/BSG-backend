@@ -28,7 +28,7 @@ import {
   type ComprobanteDetalle,
   type RenglonParaInsertar,
 } from '../repositories/comprobantes.repository.js';
-import { TIPOS_QUE_NUMERA_EL_SISTEMA } from '../schemas/comprobantes.schema.js';
+import { configuracionComprobantesRepository } from '../repositories/configuracion-comprobantes.repository.js';
 import { BadRequestError, ConflictError, NotFoundError } from '../utils/errors.js';
 import { auditar } from '../utils/audit.js';
 import type { CampoInvalido } from '../middlewares/validate.js';
@@ -120,9 +120,10 @@ export const comprobantesService = {
    * Los totales NO se reciben: los suma la base a partir de los renglones
    * (ver `comprobantesRepository.crear`).
    *
-   * `numero` puede venir vacio para los tipos que el sistema numera
-   * (`TIPOS_QUE_NUMERA_EL_SISTEMA`); en ese caso se asigna dentro de la
-   * transaccion, con un lock por serie. Para el resto es obligatorio.
+   * `numero` puede venir vacio para los tipos cuya configuracion tiene
+   * `loNumeraElSistema` en true; en ese caso se asigna dentro de la
+   * transaccion, desde `series_comprobantes`. Para el resto es obligatorio.
+   * Quien decide eso es la tabla, no una constante del codigo.
    */
   async crear(
     usuario: UsuarioAutenticado,
@@ -140,17 +141,49 @@ export const comprobantesService = {
     contexto: Contexto,
   ): Promise<{ idComprobante: string; etiqueta: string }> {
     const campos: CampoInvalido[] = [];
-    const loNumeraElSistema = TIPOS_QUE_NUMERA_EL_SISTEMA.includes(entrada.tipo);
+
+    /* La configuracion del tipo manda: que numere el sistema y que letra es
+       obligatoria son cosas que la usuaria edita en Configuracion, no
+       constantes del codigo. */
+    const config = await configuracionComprobantesRepository.obtenerTipo(entrada.tipo);
+    if (!config) {
+      /* El enum de la base y la tabla de configuracion dejaron de estar
+         sincronizados: es un error de instalacion, no del cliente. */
+      throw new Error(`No hay configuracion para el tipo de comprobante "${entrada.tipo}"`);
+    }
+
+    if (!config.activo) {
+      throw new BadRequestError('Datos de entrada invalidos', [
+        {
+          campo: 'tipo',
+          codigo: 'invalido',
+          problema: `el tipo ${entrada.tipo} esta desactivado en la configuracion`,
+        },
+      ]);
+    }
+
+    /* `letraFija` significa que para este tipo la letra no se elige. Si la
+       configuracion lo dice y el alta manda otra, gana la configuracion: una
+       bandera que el servidor no mira la sostiene solo el formulario, y el
+       dia que alguien postee a mano entra cualquier cosa. */
+    if (config.letraFija && config.letraPorOmision !== null && entrada.letra !== config.letraPorOmision) {
+      campos.push({
+        campo: 'letra',
+        codigo: 'valor_no_permitido',
+        problema: `el tipo ${entrada.tipo} tiene la letra fija en ${config.letraPorOmision}`,
+        opciones: [config.letraPorOmision],
+      });
+    }
 
     /* El numero de una factura, una nota o un recibo viene del documento que
        ya existe y el alta lo transcribe: inventarlo seria registrar algo
        distinto de lo que el cliente tiene en la mano. */
-    if (entrada.numero === undefined && !loNumeraElSistema) {
+    if (entrada.numero === undefined && !config.loNumeraElSistema) {
       throw new BadRequestError('Datos de entrada invalidos', [
         {
           campo: 'numero',
           codigo: 'requerido',
-          problema: `el sistema solo asigna la numeracion de ${TIPOS_QUE_NUMERA_EL_SISTEMA.join(', ')}`,
+          problema: `la configuracion del tipo ${entrada.tipo} no tiene activada la numeracion automatica`,
         },
       ]);
     }
@@ -215,6 +248,19 @@ export const comprobantesService = {
             letra: entrada.letra,
             puntoVenta: entrada.puntoVenta,
           }));
+
+        /* Si el numero vino escrito a mano, la serie tiene que enterarse.
+           Sin esto las dos formas de numerar se pisan: alguien transcribe el
+           43 cuando la serie venia en 43, y la primera alta automatica pide
+           un numero ya emitido y recibe un 409 inexplicable. */
+        if (entrada.numero !== undefined) {
+          await comprobantesRepository.sincronizarSerie(cliente, {
+            tipo: entrada.tipo,
+            letra: entrada.letra,
+            puntoVenta: entrada.puntoVenta,
+            numero: entrada.numero,
+          });
+        }
 
         const id = await comprobantesRepository.crear(cliente, {
           idPartner: entrada.idPartner,

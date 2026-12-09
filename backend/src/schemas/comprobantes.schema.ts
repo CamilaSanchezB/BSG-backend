@@ -53,20 +53,15 @@ const digitos = (largo: number) =>
 export const puntoVentaSchema = digitos(5);
 export const numeroComprobante = digitos(8);
 
-/**
- * Tipos cuya numeracion la asigna el sistema cuando el alta no la manda.
+/*
+ * Que tipos numera el sistema NO es una constante de este archivo.
  *
- * `PPTO` es un presupuesto: lo **emite** este sistema, asi que el numero es
- * suyo y nadie lo tiene escrito en otro papel. El resto de los tipos son
- * documentos que ya existen —una factura, una nota, un recibo, una orden de
- * pago— y el alta los transcribe: inventarles el numero seria registrar algo
- * distinto de lo que el cliente tiene en la mano. Para esos, omitir `numero`
- * sigue siendo 400 `requerido`.
- *
- * Agregar otro tipo a esta lista es la unica edicion necesaria si mas
- * adelante el sistema emite tambien remitos.
+ * Era `TIPOS_QUE_NUMERA_EL_SISTEMA = ['PPTO']` y se elimino en la migracion
+ * 007: ahora es `tipos_comprobantes.lo_numera_el_sistema`, que la usuaria
+ * edita desde Configuracion. Dejar la constante al lado de la tabla era la
+ * forma seguro de que alguien cambie la tabla, el panel deje de pedir el
+ * numero y el servidor siga exigiendolo.
  */
-export const TIPOS_QUE_NUMERA_EL_SISTEMA: readonly string[] = ['PPTO'];
 
 /* Topes de las columnas: numeric(14,2) y numeric(14,4). Acotarlos aqui
    convierte un desborde de la base (error 500 crudo) en un 400 con campo. */
@@ -153,12 +148,13 @@ export const crearComprobanteBody = z
     letra: letraComprobante,
     puntoVenta: puntoVentaSchema,
     /**
-     * Opcional SOLO para los tipos de `TIPOS_QUE_NUMERA_EL_SISTEMA`.
+     * Opcional solo para los tipos cuya configuracion tiene
+     * `lo_numera_el_sistema` en true (`tipos_comprobantes`, migracion 007).
      *
-     * La regla "obligatorio salvo para PPTO" no se escribe aca sino en el
-     * servicio, a proposito: un `refine` de Zod emite un issue custom, que el
-     * mapeo de codigos traduce a `invalido`, y lo que el cliente necesita es
-     * `requerido`. El servicio lo arma con ese codigo exacto.
+     * La regla no se puede escribir aca por dos motivos: depende de una
+     * consulta a la base, y un `refine` de Zod emite un issue custom que el
+     * mapeo de codigos traduce a `invalido` cuando el cliente necesita
+     * `requerido`. El servicio la aplica con ese codigo exacto.
      */
     numero: numeroComprobante.optional(),
     /** Sin fecha, `CURRENT_DATE` (es el default de la columna). */

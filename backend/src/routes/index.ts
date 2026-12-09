@@ -16,6 +16,7 @@ import { archivosRouter } from './archivos.routes.js';
 import { productosRouter, unidadesRouter } from './productos.routes.js';
 import { listasPreciosRouter } from './listas-precios.routes.js';
 import { comprobantesRouter } from './comprobantes.routes.js';
+import { configuracionRouter } from './configuracion.routes.js';
 import { dbSaludable } from '../config/db.js';
 
 export const apiRouter = Router();
@@ -43,6 +44,7 @@ apiRouter.use('/productos', productosRouter);
 apiRouter.use('/unidades', unidadesRouter);
 apiRouter.use('/listas-precios', listasPreciosRouter);
 apiRouter.use('/comprobantes', comprobantesRouter);
+apiRouter.use('/configuracion', configuracionRouter);
 
 /* Cada modulo repite la misma estructura: routes -> controller -> service ->
    repository, con authenticate + authorize('<modulo>', '<accion>').  */

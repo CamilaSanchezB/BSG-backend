@@ -1820,16 +1820,24 @@ de combinaciones válidas, no con condicionales desperdigados.
 
 #### La numeración de `PPTO` la asigna el servidor
 
-`numero` **se puede omitir cuando `tipo` es `PPTO`**. En ese caso el servidor
-lo asigna dentro de la transacción del alta, como el mayor de la serie
-`(tipo, letra, puntoVenta)` más uno, y la respuesta devuelve `etiqueta` con el
-número que tocó. No hace falta pedirlo antes.
+`numero` **se puede omitir en los tipos cuya configuración tiene
+`loNumeraElSistema` en `true`** — de fábrica, sólo `PPTO`. En ese caso el
+servidor lo asigna dentro de la transacción del alta y la respuesta devuelve
+`etiqueta` con el número que tocó. No hace falta pedirlo antes.
 
-**Para los demás tipos sigue siendo obligatorio** (**400** `requerido`). Un
-presupuesto lo *emite* este sistema, así que el número es suyo; una factura,
-una nota, un recibo o una orden de pago son documentos que ya existen y el
-alta los transcribe. Inventarles el número sería registrar algo distinto de
-lo que el cliente tiene en la mano.
+Qué tipos entran en esa categoría **ya no es una constante del código**: se
+edita en `PATCH /configuracion/comprobantes/tipos/:tipo`. La constante
+`TIPOS_QUE_NUMERA_EL_SISTEMA` se eliminó en la migración 007; tenerla al lado
+de la tabla era la forma segura de que alguien cambie la configuración, el
+panel deje de pedir el número y el servidor siga exigiéndolo.
+
+**Donde el flag está en `false`, el número sigue siendo obligatorio**
+(**400** `requerido`). El criterio con el que se sembró: un presupuesto lo
+*emite* este sistema, así que el número es suyo; una factura, una nota, un
+recibo o una orden de pago son documentos que ya existen y el alta los
+transcribe, e inventarles el número sería registrar algo distinto de lo que el
+cliente tiene en la mano. Pero es un default, no una ley: si la emisión pasa a
+ser propia, se enciende el flag y listo.
 
 Si el alta manda un `numero` explícito, se respeta, también para `PPTO`, y la
 serie sigue después desde ahí.
@@ -1840,25 +1848,21 @@ que abren el alta a la vez reciben el mismo número y la segunda choca. La
 única versión sin carrera es asignar el número en la misma transacción que
 inserta, y eso sólo puede pasar acá.
 
-**Cómo está hecho, porque las dos formas obvias no funcionan.** `SELECT
-max(...) FOR UPDATE` no existe: PostgreSQL responde *«FOR UPDATE is not
-allowed with aggregate functions»*. Y `SELECT ... FOR UPDATE` sobre la fila
-del máximo tampoco alcanza: en READ COMMITTED, bloquear esa fila no impide que
-otra transacción **inserte** una nueva, porque la fila nueva no estaba en el
-conjunto que esa consulta ya recorrió. Es el problema del fantasma, y un lock
-de filas existentes no lo cubre.
+**De dónde sale el número.** De
+`series_comprobantes.proximo_numero` (ver *Configuración de comprobantes*),
+que la usuaria puede fijar. La serie se crea sola en su primera alta,
+arrancando en 1.
 
-Lo que se usa es un **lock de aviso por serie**
-(`pg_advisory_xact_lock`), tomado antes de leer el máximo y liberado en el
-COMMIT o el ROLLBACK. Dos altas simultáneas de la misma serie se serializan y
-la segunda lee el máximo que ya incluye a la primera. Series distintas no se
-estorban. Verificado con 25 altas simultáneas de la misma serie: 25 números
-distintos y contiguos.
+Hasta la migración 007 el número salía de `max(numero) + 1` y hacía falta un
+lock de aviso para evitar el fantasma; con la serie materializada alcanza el
+lock de la fila que el `UPDATE` ya toma. El detalle está en *Cómo cambió la
+asignación de números por dentro*.
 
-Como el lock se libera también al abortar, **un alta que falla no consume el
-número**: la serie no deja huecos. Y si algo se insertara por fuera de la API
-en el instante exacto, `comprobantes_numeracion_uq` sigue siendo la garantía
-de último recurso, con el mismo 409.
+Las dos propiedades que importan se conservan: 25 altas simultáneas de la
+misma serie dan 25 números distintos y contiguos, y **un alta que falla no
+consume el número**. Y si algo se insertara por fuera de la API en el instante
+exacto, `comprobantes_numeracion_uq` sigue siendo la garantía de último
+recurso, con el mismo 409.
 
 **No hay `GET /comprobantes/siguiente-numero`,** a propósito. Un número
 propuesto que no es una reserva es exactamente la carrera que esto viene a
@@ -2003,6 +2007,210 @@ alimentaba**.
 
 Y como todas las filas que existían quedaron con `porcentaje_dto = 0`, **ningún
 comprobante ya cargado cambió de valor**.
+
+---
+
+## Configuración de comprobantes
+
+Permiso `comprobantes`: `lectura` para los dos GET, `escritura` para los dos
+PATCH. Namespace propio porque la sección va a crecer con otros módulos, pero
+el permiso es el del módulo que se configura — configurar comprobantes es
+administrar comprobantes, mismo criterio que roles, que los gobierna
+`usuarios`. Sin alcance por partner: es configuración del sistema.
+
+```
+GET   /configuracion/comprobantes/tipos        los nueve tipos y su comportamiento
+PATCH /configuracion/comprobantes/tipos/:tipo  edita lo que es preferencia
+GET   /configuracion/comprobantes/series       las series de numeración
+PATCH /configuracion/comprobantes/series/:id   próximo número y alta/baja
+```
+
+### `GET /configuracion/comprobantes/tipos`
+
+Una fila por valor del enum `tipo_comprobante`, las nueve, por `orden`.
+
+```jsonc
+// 200
+{
+  "items": [
+    {
+      "tipo": "PPTO",
+      "descripcion": "Presupuesto",
+      "orden": 10,
+      "activo": true,
+      "letraPorOmision": "X",       // null = sin propuesta
+      "letraFija": true,
+      "puntoVentaPorOmision": "00000",
+      "porcentajeIvaPorOmision": 21,
+      "loNumeraElSistema": true,
+      "signo": "neutro",            // suma | resta | neutro
+      "fechaActualizacion": "2026-12-09T18:00:00.000Z"
+    }
+  ]
+}
+```
+
+Los valores sembrados son los que el panel tenía hardcodeados: `PPTO` con
+letra `X` fija, punto de venta `00000`, numerado por el sistema y signo
+neutro; `FC` con letra `C` **no** fija y signo suma; el resto sin letra ni
+punto de venta por omisión, IVA 21, transcritos, y signo suma para `R`,
+`FCE`, `ND` y `RC`, resta para `NC`, `NCE` y `OP`.
+
+`puntoVentaPorOmision` se normaliza a 5 dígitos como en el alta: mandar `3`
+guarda `"00003"`.
+
+### `PATCH /configuracion/comprobantes/tipos/:tipo`
+
+Editable: `activo`, `letraPorOmision`, `letraFija`, `puntoVentaPorOmision`,
+`porcentajeIvaPorOmision`, `loNumeraElSistema`. Más `fechaActualizacion` como
+testigo de concurrencia, con **409** si llega viejo. Devuelve **200** con el
+tipo completo.
+
+Los tres campos anulables distinguen «no lo mandes» (no se toca) de `null`
+(se borra la propuesta).
+
+**`descripcion`, `orden` y `signo` son de sólo lectura** (**400**
+`campo_no_permitido`). Los dos primeros son datos del tipo; el `signo` sobre
+todo: que una nota de crédito reste no es algo que se configure, y dejarlo
+editable invita a romper el saldo del partner desde una pantalla de
+preferencias. Vienen en la respuesta justamente para que el panel no los
+adivine — si un tipo se renombra, se muestra renombrado sin tocar el panel.
+
+| situación | respuesta |
+|---|---|
+| `tipo` fuera del enum | **400** `valor_no_permitido` |
+| cuerpo sin ningún campo editable | **400** |
+| quedaría `letraFija: true` sin letra | **400** `invalido` en `letraFija` |
+| `porcentajeIvaPorOmision` fuera de 0–100 | **400** |
+| `puntoVentaPorOmision` con algo que no sea dígito | **400** `formato_invalido` |
+| testigo viejo | **409** |
+
+La regla de `letraFija` se evalúa sobre el **estado resultante**, no sobre lo
+que llega: borrar la letra de un tipo que la tenía fija da 400 salvo que la
+misma llamada apague también la bandera. Una letra fija sin letra no significa
+nada y el alta no sabría qué hacer con ella.
+
+### La configuración manda sobre el alta
+
+Tres efectos sobre `POST /comprobantes`, y conviene tenerlos presentes porque
+cambian el comportamiento del alta sin tocar código:
+
+**`loNumeraElSistema` reemplazó a la constante del backend.** Era
+`TIPOS_QUE_NUMERA_EL_SISTEMA = ['PPTO']` y **se eliminó**. Si el flag está en
+`false` para un tipo, omitir `numero` da **400** `requerido`; si está en
+`true`, el servidor lo asigna. Encenderlo en `FC` hace que las facturas se
+numeren solas, y apagarlo en `PPTO` hace que vuelvan a pedir el número.
+
+**`letraFija` se hace valer del lado del servidor.** Si la configuración dice
+que la letra de un tipo es fija, un alta con otra letra da **400**
+`valor_no_permitido` en `letra`, con la letra admitida en `opciones`. Una
+bandera que el servidor no mira la sostiene sólo el formulario, y el día que
+alguien postee a mano entra cualquier cosa. Esto cierra, para este caso, el
+agujero de que la `X` de los presupuestos dependiera del panel.
+
+**Un tipo con `activo: false` no se puede usar**: el alta da **400**
+`invalido` en `tipo`.
+
+Lo que la configuración **no** hace es completar valores en el alta.
+`letraPorOmision`, `puntoVentaPorOmision` y `porcentajeIvaPorOmision` son
+propuestas para el **formulario**: `POST /comprobantes` sigue exigiendo
+`letra` y `puntoVenta`, y el IVA sigue viniendo por renglón. Si el servidor
+también los completara habría dos lugares decidiendo lo mismo.
+
+### `GET /configuracion/comprobantes/series`
+
+Una fila por `(tipo, letra, punto de venta)`.
+
+```jsonc
+// 200
+{
+  "items": [
+    {
+      "idSerie": "uuid",
+      "tipo": "FC",
+      "letra": "A",
+      "puntoVenta": "00001",
+      "proximoNumero": 43,          // número; se va a asignar en la próxima alta
+      "activa": true,
+      "ultimoNumero": "00000042",   // CADENA con ceros, o null si está vacía
+      "cantidadComprobantes": 1,
+      "fechaCreacion": "2026-12-09T18:00:00.000Z",
+      "fechaActualizacion": "2026-12-09T18:00:00.000Z"
+    }
+  ]
+}
+```
+
+`proximoNumero` es un **número** porque es un contador con el que se hace
+aritmética; `ultimoNumero` es una **cadena** porque es un número de
+comprobante impreso, con sus ceros, igual que `numero` en el resto del
+módulo. No es una inconsistencia: son dos cosas distintas.
+
+`ultimoNumero` y `cantidadComprobantes` salen de `comprobantes`, no de la
+serie: son hechos sobre lo ya emitido.
+
+**Las series se crean solas** en la primera alta de esa combinación,
+arrancando en 1. Nadie tiene que «abrir» una serie antes de facturar, y por
+eso no hay `POST`. Tampoco hay `DELETE`: borrar una serie que ya emitió
+dejaría su numeración sin memoria. Para dejar de usarla,
+`PATCH { "activa": false }`.
+
+### `PATCH /configuracion/comprobantes/series/:id`
+
+Editable: `proximoNumero` y `activa`, más `fechaActualizacion` como testigo.
+
+Existe por un caso concreto que la usuaria pidió: **«mis facturas C arrancan
+en 1500 porque vengo de otro sistema»**, y abrir un punto de venta nuevo en un
+número que no sea el 1.
+
+| situación | respuesta |
+|---|---|
+| `proximoNumero` ≤ el último número ya emitido en esa serie | **409**, nombrando ese número |
+| `proximoNumero` > `99999999` o < 1 | **400** |
+| serie inexistente | **404** |
+| testigo viejo | **409** |
+
+El **409** y no 400 para el primero: el valor está bien formado y en rango, y
+lo que falla es contra el estado de lo ya emitido. No es un dato inválido, es
+un conflicto con lo que ya salió impreso.
+
+La regla es contra el **último emitido**, no contra el `proximoNumero`
+actual. Así que bajarlo de 15000 a 1500 **está permitido** si no se emitió
+nada en el medio, que es exactamente el caso de quien se equivocó al tipear.
+
+**Una serie con `activa: false` no asigna números**: el alta automática da
+**409** diciendo que está desactivada. No bloquea un alta con número
+explícito, que es la persona transcribiendo un documento que ya existe.
+
+### Las dos formas de numerar no se pisan
+
+Un alta con `numero` explícito **adelanta** `proximoNumero` si hace falta
+(nunca lo retrocede). Sin eso las dos formas se pisarían: alguien transcribe
+a mano la `FC A 00001-00000043` cuando la serie venía en 43, el contador se
+queda en 43, y la primera alta automática pide un número ya emitido y recibe
+un 409 que nadie va a poder explicar.
+
+Mantener la serie al día también importa para el día que se encienda
+`loNumeraElSistema` en un tipo que hasta entonces se transcribía: el punto de
+partida ya está bien.
+
+### Cómo cambió la asignación de números por dentro
+
+`proximoNumero` pasó a ser la fuente de verdad, en lugar del
+`max(numero) + 1` que la API calculaba al vuelo. Y con eso **el lock de aviso
+dejó de hacer falta**.
+
+Antes sí era necesario: el peligro era el fantasma —dos transacciones leyendo
+el mismo máximo porque la fila que la otra acababa de insertar no estaba en su
+barrido— y un lock de filas existentes no cubre una fila que todavía no
+existe. Con la serie materializada hay una fila concreta que bloquear: el
+`UPDATE ... SET proximo_numero = proximo_numero + 1 RETURNING` toma el lock de
+esa fila y PostgreSQL re-evalúa el valor después de obtenerlo, así que dos
+altas simultáneas incrementan una después de la otra.
+
+Las dos propiedades de antes se conservan: **25 altas simultáneas de la misma
+serie dan 25 números distintos y contiguos**, y un alta que falla no consume
+el número porque el `UPDATE` se deshace con el `ROLLBACK`.
 
 ---
 
@@ -2173,14 +2381,12 @@ Para que el frontend no los asuma disponibles:
   fiscal de verdad. Hoy el cliente la puede reconstruir con los cinco pasos
   documentados; si hace falta imprimir un comprobante fiscal, conviene que la
   devuelva el servidor para que no haya dos implementaciones del prorrateo.
-- **La numeración de los tipos que no son `PPTO` la escribe la persona.** El
-  `PPTO` ya lo numera el servidor (ver *La numeración de `PPTO` la asigna el
-  servidor*). Para el resto, el POST recibe el número y el único control es el
-  índice único, que avisa con un 409 — y así tiene que ser mientras sean
-  documentos que ya existen y el alta transcriba. Lo que falta no es una
-  secuencia sino la tabla de tipos de comprobante que diga, por tipo, si el
-  sistema lo emite o lo transcribe; hoy esa lista es una constante en el
-  código (`TIPOS_QUE_NUMERA_EL_SISTEMA`).
+- **La tabla de combinaciones válidas tipo ↔ letra sigue sin existir.** Los
+  dos enums están sueltos en la base, sin CHECK cruzado, así que nada impide
+  una `FC` con letra `X`. La migración 007 cubre el caso que se pidió —
+  `letraFija` hace que el servidor rechace otra letra cuando la configuración
+  la fija — pero eso no es lo mismo que saber qué letras admite cada tipo.
+  Cerrarlo necesita decidir las reglas, no sólo guardarlas.
 - **Nada de esto es facturación electrónica.** No hay CAE, ni vencimiento de
   CAE, ni estado de autorización: el sistema **registra** comprobantes, no los
   emite ante ARCA. Si eso entra en el alcance son columnas nuevas y un estado
@@ -2207,4 +2413,4 @@ Para que el frontend no los asuma disponibles:
 - Responden hoy: `auth` (incluidas las invitaciones), `tickets` (completo),
   `partners` (listado + detalle), `agentes` (listado), `usuarios` (completo),
   `roles`, `archivos` (subida, descarga y explorador), `productos`,
-  `unidades`, `listas-precios` y `comprobantes`.
+  `unidades`, `listas-precios`, `comprobantes` y `configuracion`.

@@ -467,65 +467,107 @@ export const comprobantesRepository = {
    * Tiene que llamarse DENTRO de la transaccion del alta, y el numero que
    * devuelve sirve solo para el INSERT que viene inmediatamente despues.
    *
-   * **Por que un lock explicito.** Las dos formas obvias no alcanzan:
+   * La fuente de verdad es `series_comprobantes.proximo_numero` (migracion
+   * 007), no `max(numero) + 1`. El motivo es que la usuaria pidio poder fijar
+   * desde donde arranca una serie —"mis facturas C arrancan en 1500 porque
+   * vengo de otro sistema"—, y con `max + 1` eso es inexpresable en una serie
+   * vacia: no hay maximo del que partir.
    *
-   *   * `SELECT max(...) FOR UPDATE` no existe: PostgreSQL rechaza
-   *     *«FOR UPDATE is not allowed with aggregate functions»*.
-   *   * `SELECT ... FOR UPDATE` sobre la fila del maximo tampoco sirve. En
-   *     READ COMMITTED, bloquear esa fila no impide que otra transaccion
-   *     INSERTE una nueva: la fila nueva no estaba en el conjunto que esta
-   *     consulta ya recorrio, asi que las dos leen el mismo maximo y las dos
-   *     calculan el mismo siguiente. Es el problema del fantasma, y un lock
-   *     de filas existentes no lo cubre.
+   * **Por que ya no hace falta un lock de aviso.** Antes si: el calculo era
+   * `max(numero) + 1` y el peligro era el fantasma —dos transacciones leyendo
+   * el mismo maximo porque la fila que la otra acababa de insertar no estaba
+   * en su barrido—, y un lock de filas existentes no cubre una fila que
+   * todavia no existe. Con la serie materializada hay una fila concreta que
+   * bloquear: el `UPDATE ... RETURNING` de abajo toma el lock de esa fila y
+   * PostgreSQL re-evalua el valor despues de obtenerlo, asi que dos altas
+   * simultaneas incrementan una despues de la otra. Verificado con 25 altas
+   * concurrentes de la misma serie.
    *
-   * Un lock de aviso por serie si: se toma antes de leer el maximo y se
-   * suelta en el COMMIT (o en el ROLLBACK), asi que dos altas simultaneas de
-   * la misma serie se serializan y la segunda lee el maximo que ya incluye a
-   * la primera. Como se suelta tambien al abortar, un alta que falla no
-   * consume el numero: la serie no deja huecos.
-   *
-   * El primer argumento del lock es un espacio de nombres fijo, para no
-   * chocar con otro uso de locks de aviso en el sistema. `hashtext` puede
-   * colisionar entre dos series distintas; la consecuencia es que esas dos
-   * series se esperan entre si un instante, nunca un numero mal asignado:
-   * la garantia real sigue siendo `comprobantes_numeracion_uq`.
+   * Y como el UPDATE se deshace con el ROLLBACK, un alta que falla no consume
+   * el numero: la serie no deja huecos. Misma propiedad que antes.
    */
   async siguienteNumero(
     cliente: PoolClient,
     serie: { tipo: string; letra: string; puntoVenta: string },
   ): Promise<string> {
+    /* La serie se crea sola en su primer alta: nadie tiene que "abrirla"
+       antes de facturar. `ON CONFLICT DO NOTHING` cubre la carrera de dos
+       altas que estrenan la misma serie a la vez. */
     await cliente.query(
-      `SELECT pg_advisory_xact_lock(
-                hashtext('comprobantes.numeracion'),
-                hashtext($1 || '|' || $2 || '|' || $3))`,
+      `INSERT INTO series_comprobantes (tipo, letra, punto_venta)
+       VALUES ($1::tipo_comprobante, $2::letra_comprobante, lpad($3::text, 5, '0'))
+       ON CONFLICT (tipo, letra, punto_venta) DO NOTHING`,
       [serie.tipo, serie.letra, serie.puntoVenta],
     );
 
-    /* `numero::bigint` es seguro: el CHECK `comprobantes_numero_chk` garantiza
-       que la columna solo tiene digitos. Sale de un Index Only Scan sobre
-       `comprobantes_numeracion_uq`, cuyas tres primeras columnas son
-       justamente la serie. */
-    const { rows } = await cliente.query<{ siguiente: string }>(
-      `SELECT coalesce(max(numero::bigint), 0) + 1 AS siguiente
-         FROM comprobantes
+    /* El `proximo_numero <= 99999999` es lo que distingue "asignado" de
+       "serie agotada": si no entra, no devuelve fila. Sin el, el UPDATE
+       pasaria el tope del CHECK y saldria un error de base crudo. */
+    const { rows } = await cliente.query<{ asignado: string; activa: boolean }>(
+      `UPDATE series_comprobantes
+          SET proximo_numero = proximo_numero + 1
         WHERE tipo  = $1::tipo_comprobante
           AND letra = $2::letra_comprobante
-          AND punto_venta = $3`,
+          AND punto_venta = lpad($3::text, 5, '0')
+          AND activa
+          AND proximo_numero <= 99999999
+        RETURNING proximo_numero - 1 AS asignado, activa`,
       [serie.tipo, serie.letra, serie.puntoVenta],
     );
 
-    const siguiente = BigInt(rows[0]?.siguiente ?? '1');
-
-    /* La columna es varchar(8) con un CHECK de 1 a 8 digitos: el 100000000
-       no entra. Sin este control el INSERT fallaria con un error de base
-       crudo (500) en vez de decir que la serie se agoto. */
-    if (siguiente > 99_999_999n) {
+    const f = rows[0];
+    if (!f) {
+      /* Sin fila: o la serie esta agotada, o esta desactivada. Se distingue
+         para que el mensaje sirva. */
+      const { rows: estado } = await cliente.query<{
+        activa: boolean;
+        proximo_numero: string;
+      }>(
+        `SELECT activa, proximo_numero FROM series_comprobantes
+          WHERE tipo = $1::tipo_comprobante AND letra = $2::letra_comprobante
+            AND punto_venta = lpad($3::text, 5, '0')`,
+        [serie.tipo, serie.letra, serie.puntoVenta],
+      );
+      const etiquetaSerie = `${serie.tipo} ${serie.letra} ${serie.puntoVenta.padStart(5, '0')}`;
       throw new NumeracionAgotadaError(
-        `La numeracion de la serie ${serie.tipo} ${serie.letra} ${serie.puntoVenta} esta agotada`,
+        estado[0] && !estado[0].activa
+          ? `La serie ${etiquetaSerie} esta desactivada: no se le pueden asignar numeros`
+          : `La numeracion de la serie ${etiquetaSerie} esta agotada`,
       );
     }
 
-    return String(siguiente).padStart(8, '0');
+    return String(f.asignado).padStart(8, '0');
+  },
+
+  /**
+   * Adelanta `proximo_numero` cuando el alta trajo el numero escrito a mano.
+   *
+   * Sin esto, las dos formas de numerar se pisan: alguien transcribe a mano
+   * la FC A 00001-00000043 cuando la serie venia en 43, el `proximo_numero`
+   * se queda en 43, y la primera alta automatica de esa serie pide un numero
+   * ya emitido y recibe un 409 que nadie va a poder explicar.
+   *
+   * Mantener la serie al dia tambien importa para el dia que se encienda
+   * `lo_numera_el_sistema` en un tipo que hasta entonces se transcribia: el
+   * punto de partida ya esta bien y no hay que ir a arreglarlo.
+   *
+   * Solo adelanta, nunca retrocede: un numero viejo cargado tarde no mueve la
+   * serie hacia atras.
+   */
+  async sincronizarSerie(
+    cliente: PoolClient,
+    datos: { tipo: string; letra: string; puntoVenta: string; numero: string },
+  ): Promise<void> {
+    await cliente.query(
+      `INSERT INTO series_comprobantes (tipo, letra, punto_venta, proximo_numero)
+       VALUES ($1::tipo_comprobante, $2::letra_comprobante,
+               lpad($3::text, 5, '0'),
+               least($4::bigint + 1, 100000000))
+       ON CONFLICT (tipo, letra, punto_venta) DO UPDATE
+          SET proximo_numero = greatest(series_comprobantes.proximo_numero,
+                                        least(excluded.proximo_numero, 100000000))`,
+      [datos.tipo, datos.letra, datos.puntoVenta, datos.numero],
+    );
   },
 
   /**

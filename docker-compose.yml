@@ -54,6 +54,7 @@ services:
       # que sumarse aca. Si alguna vez se regenera schema.sql desde una base
       # al dia, estas lineas se pueden sacar.
       - ./db/migraciones/006-descuento-por-renglon.sql:/docker-entrypoint-initdb.d/04-migracion-006.sql:ro
+      - ./db/migraciones/007-configuracion-comprobantes.sql:/docker-entrypoint-initdb.d/05-migracion-007.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-basalto} -d basalto"]
       interval: 10s
