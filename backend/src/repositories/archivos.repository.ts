@@ -293,7 +293,13 @@ export interface ArchivoExplorador {
   cliente: { idCliente: string; nombre: string; codigo: string };
   origen: OrigenArchivo;
   ticket: { idTicket: string; numero: string; titulo: string } | null;
-  comprobante: { idComprobante: string; tipo: string; etiqueta: string } | null;
+  comprobante: {
+    idComprobante: string;
+    tipo: string;
+    /** Texto del tipo, de `tipos_comprobantes.descripcion`. */
+    tipoDescripcion: string;
+    etiqueta: string;
+  } | null;
 }
 
 export interface FiltroExplorador {
@@ -322,6 +328,8 @@ export interface CarpetaTicket {
 
 export interface CarpetaComprobantes {
   tipo: string;
+  /** Texto del tipo, de `tipos_comprobantes.descripcion`. */
+  tipoDescripcion: string;
   cantidadArchivos: number;
 }
 
@@ -358,6 +366,7 @@ const CTE_VINCULOS = `
            t.titulo         AS ticket_titulo,
            NULL::uuid       AS id_comprobante,
            NULL::text       AS comprobante_tipo,
+           NULL::text       AS comprobante_tipo_descripcion,
            NULL::text       AS comprobante_etiqueta
       FROM archivos_detalle_tickets adt
       JOIN archivos a             ON a.id_archivo = adt.id_archivo
@@ -373,9 +382,16 @@ const CTE_VINCULOS = `
            NULL::text,
            c.id_comprobante,
            c.tipo::text,
+           /* El texto del tipo sale de la configuracion, no de un mapa en el
+              cliente. Importa especialmente aca: estas rutas las gobierna el
+              permiso explorador, asi que quien las usa puede NO tener
+              lectura sobre comprobantes y no poder pedir la configuracion por
+              su cuenta. LEFT JOIN y coalesce al codigo por la fila ausente. */
+           coalesce(tc.descripcion, c.tipo::text),
            ${sqlEtiquetaComprobante('c')}
       FROM comprobantes c
       JOIN archivos a ON a.id_archivo = c.id_archivo
+      LEFT JOIN tipos_comprobantes tc ON tc.tipo = c.tipo
   ),
   unicos AS (
     SELECT * FROM (
@@ -428,6 +444,7 @@ interface FilaExplorador {
   ticket_titulo: string | null;
   id_comprobante: string | null;
   comprobante_tipo: string | null;
+  comprobante_tipo_descripcion: string | null;
   comprobante_etiqueta: string | null;
 }
 
@@ -475,6 +492,7 @@ export const exploradorRepository = {
               u.ticket_titulo,
               u.id_comprobante,
               u.comprobante_tipo,
+              u.comprobante_tipo_descripcion,
               u.comprobante_etiqueta
          FROM unicos u
          JOIN archivos a         ON a.id_archivo = u.id_archivo
@@ -515,6 +533,7 @@ export const exploradorRepository = {
             ? {
                 idComprobante: f.id_comprobante,
                 tipo: f.comprobante_tipo,
+                tipoDescripcion: f.comprobante_tipo_descripcion ?? f.comprobante_tipo,
                 etiqueta: f.comprobante_etiqueta,
               }
             : null,
@@ -553,6 +572,7 @@ export const exploradorRepository = {
                 u.ticket_numero,
                 u.ticket_titulo,
                 u.comprobante_tipo,
+                u.comprobante_tipo_descripcion,
                 count(*) AS cantidad
            FROM unicos u
            JOIN archivos a ON a.id_archivo = u.id_archivo
@@ -560,7 +580,7 @@ export const exploradorRepository = {
           WHERE ${FILTROS_EXPLORADOR}
           GROUP BY u.id_cliente, p.razon_social, p.codigo, u.origen,
                    u.id_ticket, u.ticket_numero, u.ticket_titulo,
-                   u.comprobante_tipo
+                   u.comprobante_tipo, u.comprobante_tipo_descripcion
        )
        SELECT h.id_cliente,
               h.razon_social AS nombre,
@@ -568,6 +588,7 @@ export const exploradorRepository = {
               sum(h.cantidad)::text AS cantidad,
               jsonb_agg(
                 jsonb_build_object('tipo', h.comprobante_tipo,
+                                   'tipoDescripcion', h.comprobante_tipo_descripcion,
                                    'cantidadArchivos', h.cantidad)
                 ORDER BY h.comprobante_tipo
               ) FILTER (WHERE h.origen = 'comprobante') AS comprobantes,

@@ -1104,7 +1104,12 @@ solo `xlsx`.
       "cliente": { "idCliente": "uuid", "nombre": "ACME Prueba S.A.", "codigo": "ACMEP" },
       "origen": "comprobante",
       "ticket": null,
-      "comprobante": { "idComprobante": "uuid", "tipo": "FC", "etiqueta": "FC A 00001-00000042" }
+      "comprobante": {
+        "idComprobante": "uuid",
+        "tipo": "FC",
+        "tipoDescripcion": "Factura",
+        "etiqueta": "FC A 00001-00000042"
+      }
     }
   ],
   "paginacion": { "pagina": 1, "porPagina": 30, "total": 8, "totalPaginas": 1 }
@@ -1117,6 +1122,19 @@ pide `GET /archivos/:id`.
 `cliente` nunca es `null`: un archivo que no cuelga de nada **no se lista**
 (ver abajo), así que siempre hay un cliente del que depende. `ticket` y
 `comprobante` son excluyentes y `origen` dice cuál mirar.
+
+**`tipoDescripcion` viene también acá**, en el listado y en el árbol, y no es
+redundante con el módulo de comprobantes: estas dos rutas las gobierna el
+permiso **`explorador`**, no `comprobantes`. Un rol de back office que navegue
+archivos sin tener lectura sobre comprobantes no puede pedir
+`GET /configuracion/comprobantes/tipos`, así que sin el campo su única opción
+sería un mapa de nombres a mano — exactamente lo que se desincroniza cuando
+alguien renombra un tipo. Hoy los dos roles del seed tienen los dos permisos,
+pero `explorador` existe como módulo separado justamente para que haya roles
+que tengan uno y no el otro.
+
+Sale de `tipos_comprobantes.descripcion` y cae al código si faltara la fila,
+igual que en el módulo de comprobantes.
 
 `propietario` **sí** puede ser `null`: `archivos.id_propietario` es
 `ON DELETE SET NULL`, así que un archivo sobrevive al usuario que lo subió.
@@ -1144,7 +1162,7 @@ carpetas a dibujar, y una carpeta a medias no sirve para navegar. Mandar
       "nombre": "ACME Prueba S.A.",
       "codigo": "ACMEP",
       "cantidadArchivos": 7,            // total del cliente
-      "comprobantes": [ { "tipo": "FC", "cantidadArchivos": 1 } ],
+      "comprobantes": [ { "tipo": "FC", "tipoDescripcion": "Factura", "cantidadArchivos": 1 } ],
       "tickets": [
         { "idTicket": "uuid", "numero": "10", "titulo": "test", "cantidadArchivos": 2 },
         { "idTicket": "uuid", "numero": "5",  "titulo": "No me entra el sistema",
