@@ -119,9 +119,18 @@ export interface RenglonComprobante {
   /**
    * IVA del renglon sobre su neto, columna generada.
    *
-   * **Informativo.** El IVA que vale es el de la cabecera, que se calcula por
-   * alicuota DESPUES del descuento de cabecera; la suma de estos puede
-   * diferir de aquel por redondeo. Ver `crear`.
+   * **Informativo, y la diferencia puede ser grande.** El IVA que vale es el
+   * de la cabecera. Sumar estos no lo reproduce, por dos motivos:
+   *
+   *   * redondeo, incluso sin descuento de cabecera, porque
+   *     `round(a + b) != round(a) + round(b)`;
+   *   * y sobre todo porque este IVA se calcula ANTES del descuento de
+   *     cabecera —es una generada y la base solo conoce su propia fila—, asi
+   *     que con descuento la diferencia es proporcional a el, no de un
+   *     centavo: con 10 % de cabecera, 297.50 de suma de renglones contra
+   *     267.75 de cabecera.
+   *
+   * Ver `crear` para el calculo que vale.
    */
   totalIva: number;
 }

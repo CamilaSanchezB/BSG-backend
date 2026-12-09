@@ -1958,21 +1958,41 @@ tiene que poder demostrar.
 #### No sumes el `totalIva` de los renglones
 
 `detalle_comprobantes.total_iva` existe y se devuelve, pero es **informativo**.
-El IVA que vale es el de la cabecera.
+El IVA que vale es el de la cabecera. Hay **dos** motivos, y el segundo es
+mucho más grande que el primero.
 
-El motivo es que `round(a + b) ≠ round(a) + round(b)`, y pasa **incluso sin
-descuento de cabecera**. Dos renglones de `0.03` al 21 %:
+**1. Redondeo**, que aparece incluso con `dtoCabecera` en cero, porque
+`round(a + b) ≠ round(a) + round(b)`. Dos renglones de `0.03` al 21 %:
 
 | | |
 |---|---|
 | por renglón | `round(0.03 × 0.21, 2)` = `0.01` cada uno → suma **0.02** |
 | por alícuota | `round(0.06 × 0.21, 2)` = **0.01** |
 
-La cabecera dice `0.01`, que es el criterio fiscal: una base imponible y un
+**2. El IVA del renglón se calcula antes del descuento de cabecera**, porque
+es una columna generada y la base sólo conoce su propia fila. Cuando hay
+descuento de cabecera, la diferencia no es un centavo: es **proporcional al
+descuento**. Con tres renglones de netos 900 y 500 al 21 % y 33,33 al 10,5 %,
+y `dtoCabecera` de 10 %:
+
+| | |
+|---|---|
+| suma de los `totalIva` de renglón | `189.00 + 105.00 + 3.50` = **297.50** |
+| `totalIva` de la cabecera | **267.75** |
+
+Casi treinta pesos, y la relación entre los dos es justamente el descuento:
+`297.50 × 0.90 = 267.75`.
+
+La cabecera es la que manda, y es el criterio fiscal: una base imponible y un
 IVA por alícuota. Para reproducir los totales hay que **agrupar por alícuota**
 siguiendo los cinco pasos de arriba; hecho así, el cliente llega al mismo
 centavo que el servidor. Verificado con descuentos encadenados, varias
 alícuotas y `dtoCabecera` de 0, 10, 33,33 y 100.
+
+**Si el renglón se imprime en un documento que se entrega, no pongas el
+importe con IVA por renglón.** Una columna que no suma el total impreso es
+peor que una columna menos: en el papel conviene neto y alícuota por renglón,
+y el IVA una sola vez abajo, sobre las bases ya descontadas.
 
 #### `comprobantes.total` no cambió, y ahora es correcta
 

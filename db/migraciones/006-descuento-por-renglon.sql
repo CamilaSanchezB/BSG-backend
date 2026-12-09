@@ -134,7 +134,7 @@ COMMENT ON COLUMN detalle_comprobantes.porcentaje_dto IS
 COMMENT ON COLUMN detalle_comprobantes.neto IS
   'Columna calculada: round(importe_lista * (100 - porcentaje_dto) / 100, 2).';
 COMMENT ON COLUMN detalle_comprobantes.total_iva IS
-  'Columna calculada sobre el NETO. Informativo: el IVA que vale es el de la cabecera, que se calcula por alicuota despues del descuento de cabecera y puede diferir de la suma de estos por redondeo.';
+  'Columna calculada sobre el NETO del renglon, ANTES del descuento de cabecera. Informativo: el IVA que vale es el de la cabecera, calculado por alicuota despues de ese descuento. Sumar esta columna no lo reproduce, y con descuento de cabecera la diferencia es proporcional a el, no de un centavo.';
 COMMENT ON COLUMN comprobantes.porcentaje_dto IS
   'Descuento de cabecera. Baja el importe: se prorratea por alicuota de IVA sobre la suma de los netos de renglon, y el resultado ya viene aplicado en total_sin_iva y total_iva.';
 COMMENT ON COLUMN comprobantes.total_sin_iva IS
