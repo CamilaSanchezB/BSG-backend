@@ -1551,7 +1551,7 @@ falta es la decisión de si ese rol debe ver sus propios comprobantes.
 Mientras no se otorgue, no hay pantalla de comprobantes para un usuario de
 cliente.
 
-### Tres formas que no son negociables
+### Las formas que no son negociables
 
 **`puntoVenta` y `numero` son cadenas.** En la base son `varchar` con un CHECK
 de sólo dígitos, y los ceros de adelante son parte del número impreso:
@@ -1564,9 +1564,10 @@ texto guardado, así que sin normalizar `"42"` y `"00000042"` serían dos
 facturas para la base y la misma para quien la carga. Lo que se lee después
 es siempre la forma de 5 y 8 dígitos.
 
-**Los cinco importes son números**, no cadenas: `totalSinIva`, `totalIva`,
-`porcentajeDto`, `total` y, en el renglón, también `cantidad` y
-`porcentajeIva`. Mismo tratamiento que `valorUm` en listas de precios.
+**Todos los importes son números**, no cadenas: en la cabecera `totalSinIva`,
+`totalIva`, `porcentajeDto` y `total`; en el renglón `cantidad`,
+`importeLista`, `porcentajeDto`, `neto`, `porcentajeIva` y `totalIva`. Mismo
+tratamiento que `valorUm` en listas de precios.
 
 **`idPartner`, no `idCliente`.** `GET /partners` llama `idCliente` al mismo
 uuid porque es lo que espera `POST /tickets`. Acá no: un comprobante puede
@@ -1673,9 +1674,11 @@ Lo mismo que un item del listado, más `renglones[]`:
         "simboloUnidad": "h"
       },
       "cantidad": 4,
-      "totalSinIva": 1000.00,
+      "importeLista": 1000.00,   // antes del descuento de línea
+      "porcentajeDto": 10,       // descuento de línea, 0-100
+      "neto": 900.00,            // después del descuento de línea
       "porcentajeIva": 21,
-      "totalIva": 210.00
+      "totalIva": 189.00         // sobre `neto`; informativo, ver más abajo
     }
   ]
 }
@@ -1687,9 +1690,16 @@ Lo mismo que un item del listado, más `renglones[]`:
   no «4». Viaja plano porque es lo único que se muestra.
 
 **El renglón no tiene precio unitario, y eso es del esquema.**
-`detalle_comprobantes` guarda `cantidad` y `total_sin_iva`, que es el neto del
-renglón **entero**. El unitario se deriva dividiendo. Guardar las dos cosas
-deja dos verdades en cuanto hay un redondeo.
+`detalle_comprobantes` guarda `cantidad` e `importe_lista`, que es el importe
+del renglón **entero**. El unitario se deriva dividiendo. Guardar las dos
+cosas deja dos verdades en cuanto hay un redondeo.
+
+**Se llama `importeLista` y no `totalSinIva` por una razón concreta.** El
+`totalSinIva` de la **cabecera** significa «neto de todos los descuentos»,
+mientras que el del renglón significaría «bruto antes del descuento»: el mismo
+nombre con significados opuestos en los dos niveles que cualquiera va a sumar
+uno contra otro. Con descuentos en cero no se nota, y con el primer descuento
+cargado da una diferencia que parece un error de la API.
 
 **El orden de los renglones es estable pero no es el orden de carga.** Es
 `ORDER BY id_detalle_comprobante`, y ese id es un uuid aleatorio: dos lecturas
@@ -1711,13 +1721,30 @@ Cabecera y renglones en **una** llamada, en una transacción.
   "numero": "00000042",         // 1-8 dígitos, se normaliza a 8.
                                 // Se puede omitir SOLO si tipo es PPTO
   "fechaEmision": "2026-12-05", // opcional; sin él, CURRENT_DATE
-  "porcentajeDto": 0,           // opcional, 0-100; default 0
+  "porcentajeDto": 0,           // opcional, 0-100; default 0.
+                                // Descuento de CABECERA: baja el importe
   "idArchivo": "uuid",          // opcional: el PDF, ya subido con POST /archivos
   "renglones": [
-    { "idProducto": "uuid", "cantidad": 4, "totalSinIva": 1000.00, "porcentajeIva": 21 }
+    {
+      "idProducto": "uuid",
+      "cantidad": 4,
+      "importeLista": 1000.00,  // importe del renglón entero, antes del descuento
+      "porcentajeDto": 10,      // opcional, 0-100; default 0. Descuento de LÍNEA
+      "porcentajeIva": 21
+    }
   ]
 }
 ```
+
+Del renglón no se reciben `neto` ni `totalIva`: son columnas generadas. De la
+cabecera no se reciben los totales.
+
+**Los números del cuerpo tienen que ser números JSON, no cadenas.** Antes el
+esquema los pasaba por `Number()` y eso aceptaba cosas que no debía: un
+`"importeLista": null` entraba como un renglón de **cero pesos** en vez de dar
+400. Ahora `null`, una cadena o un ausente dan 400 (`tipo_invalido` los dos
+primeros, `requerido` el tercero). Los filtros de query siguen aceptando texto,
+porque ahí todo llega como texto.
 
 ```jsonc
 // 201 + Location: /api/v1/comprobantes/<id>
@@ -1754,7 +1781,9 @@ Recién creado, `fechaCreacion` y `fechaActualizacion` son iguales.
 | más de 500 renglones | **400** `max_valor` |
 | `cantidad` ≤ 0 | **400** `min_valor` (CHECK `dc_cantidad_chk`) |
 | `porcentajeIva` fuera de 0–100 | **400** `min_valor` / `max_valor` |
-| `porcentajeDto` fuera de 0–100 | **400** (CHECK `comprobantes_dto_chk`) |
+| `porcentajeDto` de la cabecera fuera de 0–100 | **400** (CHECK `comprobantes_dto_chk`) |
+| `porcentajeDto` de un renglón fuera de 0–100 | **400** en `renglones.<i>.porcentajeDto` (CHECK `dc_porcentaje_dto_chk`) |
+| un importe que llega como `null` o cadena | **400** `tipo_invalido` |
 | `puntoVenta` o `numero` con algo que no sea dígito | **400** `formato_invalido` |
 | `fechaEmision` que no sea `AAAA-MM-DD` | **400** `formato_invalido` |
 | `idArchivo` inexistente, o ya vinculado a otro comprobante | **400** `invalido` en `idArchivo` |
@@ -1763,6 +1792,12 @@ Los errores de renglón vienen con la **ruta indexada**
 (`renglones.0.cantidad`, `renglones.1.idProducto`). Sin el índice, en una
 factura de veinte renglones el panel sabe que algo está mal y no sabe dónde
 pintarlo.
+
+Un aviso para quien haya escrito código contra la versión anterior: **el
+índice `0` se estaba perdiendo** en los errores de campo no permitido, en
+todos los módulos con arrays. El armado de la ruta descartaba los segmentos
+*falsy* y `0` lo es, así que un campo de más en el primer renglón salía como
+`renglones.totalSinIva`. Corregido: ahora dice `renglones.0.totalSinIva`.
 
 Ojo con `renglones: []`: da `min_valor` con `minimo: 1`, no `requerido`. Un
 array vacío no es un campo ausente, y el mapeo de códigos es el mismo que
@@ -1888,23 +1923,66 @@ producción pasa seguido, el camino no es abrir el PATCH: es un `DELETE`
 restringido a comprobantes creados hace menos de N minutos y sin archivo
 vinculado, auditado. No se escribe antes de que haga falta.
 
-### El descuento de cabecera no entra en el total
+### Los descuentos: cómo se calculan los totales
 
-`comprobantes.total` es una columna generada como `total_sin_iva + total_iva`,
-así que **`porcentaje_dto` queda afuera de la cuenta**. Eso es lo que hay en
-el esquema y la API lo refleja tal cual: devuelve los dos valores y no inventa
-una tercera lectura.
+Hay **dos** descuentos y los dos **bajan el importe de verdad**. Decisión de
+negocio tomada por la usuaria eligiendo entre «que baje el importe» y «sólo
+registrado» (migración 006). Esto cierra la pregunta que este contrato tenía
+abierta: `comprobantes.porcentaje_dto` ya no es informativo.
 
-La interpretación que sostiene esa columna es que **los renglones vienen ya
-netos de descuento y `porcentajeDto` es informativo** — es el único sentido en
-que la columna generada es correcta. El panel asume lo mismo y lo avisa en
-pantalla cuando el descuento es mayor a cero.
+- **`porcentajeDto` del renglón** — descuento de línea, sobre `importeLista`.
+- **`porcentajeDto` de la cabecera** — se aplica **después**, sobre la suma de
+  los netos de renglón, prorrateado por alícuota de IVA.
 
-Si la intención del negocio es la otra —que el descuento se aplique sobre el
-total—, entonces la columna generada está incompleta y hay que cambiarla con
-una migración; no es algo que se arregle en la capa de API, porque el valor lo
-calcula la base. **Es una decisión de negocio que sigue abierta**, y está en
-*Pendientes*.
+#### El orden exacto de los redondeos
+
+Importa al centavo, y el panel lo reproduce para la vista previa del alta, así
+que es parte del contrato y no un detalle de implementación:
+
+```
+1. neto del renglón      round(importeLista * (100 - dtoLínea) / 100, 2)
+2. neto por alícuota     suma EXACTA de los netos de esa alícuota (sin redondear)
+3. base de la alícuota   round(netoAlícuota * (100 - dtoCabecera) / 100, 2)
+4. IVA de la alícuota    round(baseAlícuota * alícuota / 100, 2)
+5. cabecera              totalSinIva = Σ bases    totalIva = Σ IVA
+```
+
+Toda la aritmética se hace en SQL sobre `numeric`, nunca en coma flotante.
+
+**Por qué el descuento de cabecera se prorratea por alícuota** y no sobre el
+total: si una factura tiene renglones al 21 % y al 10,5 %, el descuento tiene
+que bajar las dos bases en proporción. Aplicado sobre el total, el IVA dejaría
+de corresponder a su base imponible, que es justamente lo que un comprobante
+tiene que poder demostrar.
+
+#### No sumes el `totalIva` de los renglones
+
+`detalle_comprobantes.total_iva` existe y se devuelve, pero es **informativo**.
+El IVA que vale es el de la cabecera.
+
+El motivo es que `round(a + b) ≠ round(a) + round(b)`, y pasa **incluso sin
+descuento de cabecera**. Dos renglones de `0.03` al 21 %:
+
+| | |
+|---|---|
+| por renglón | `round(0.03 × 0.21, 2)` = `0.01` cada uno → suma **0.02** |
+| por alícuota | `round(0.06 × 0.21, 2)` = **0.01** |
+
+La cabecera dice `0.01`, que es el criterio fiscal: una base imponible y un
+IVA por alícuota. Para reproducir los totales hay que **agrupar por alícuota**
+siguiendo los cinco pasos de arriba; hecho así, el cliente llega al mismo
+centavo que el servidor. Verificado con descuentos encadenados, varias
+alícuotas y `dtoCabecera` de 0, 10, 33,33 y 100.
+
+#### `comprobantes.total` no cambió, y ahora es correcta
+
+Sigue siendo la columna generada `total_sin_iva + total_iva`. Con los dos
+descuentos ya aplicados dentro de `total_sin_iva`, pasa a ser correcta sin
+migrarla: **lo que estaba incompleto no era la columna sino la suma que la
+alimentaba**.
+
+Y como todas las filas que existían quedaron con `porcentaje_dto = 0`, **ningún
+comprobante ya cargado cambió de valor**.
 
 ---
 
@@ -2069,10 +2147,12 @@ Para que el frontend no los asuma disponibles:
   hace falta reportar compras y ventas por separado, conviene resolverlo con
   una tabla de tipos de comprobante —qué letras admite cada uno, hacia qué
   lado suma— antes de que el panel empiece a deducirlo por su cuenta.
-- **El descuento de cabecera no entra en `comprobantes.total`**, que es
-  `total_sin_iva + total_iva`. La API devuelve lo que calcula la base. Si el
-  negocio quiere que el descuento afecte al total, es una migración de la
-  columna generada, no un cambio de API. Decisión abierta.
+- **El descuento de cabecera prorrateado no se devuelve desglosado por
+  alícuota.** El comprobante trae los totales ya calculados, pero no la tabla
+  «por cada alícuota: base imponible e IVA», que es lo que necesita un PDF
+  fiscal de verdad. Hoy el cliente la puede reconstruir con los cinco pasos
+  documentados; si hace falta imprimir un comprobante fiscal, conviene que la
+  devuelva el servidor para que no haya dos implementaciones del prorrateo.
 - **La numeración de los tipos que no son `PPTO` la escribe la persona.** El
   `PPTO` ya lo numera el servidor (ver *La numeración de `PPTO` la asigna el
   servidor*). Para el resto, el POST recibe el número y el único control es el

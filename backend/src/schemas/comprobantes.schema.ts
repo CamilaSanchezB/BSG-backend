@@ -76,19 +76,35 @@ const MAX_CANTIDAD = 9_999_999_999.9999;
 /**
  * Un renglon.
  *
- * No tiene precio unitario y eso es del esquema: `detalle_comprobantes`
- * guarda `cantidad` y `total_sin_iva` (el neto del renglon ENTERO). Guardar
- * tambien el unitario deja dos verdades en cuanto hay un redondeo.
+ * `importeLista` es el importe del renglon ENTERO antes del descuento de
+ * linea, no el unitario: el unitario se deriva dividiendo por `cantidad`. El
+ * esquema no guarda las dos cosas porque en cuanto hay un redondeo quedan dos
+ * verdades y despues no se sabe cual vale.
  *
- * `totalIva` tampoco se recibe: es una columna generada,
- * `round(total_sin_iva * porcentaje_iva / 100, 2)`.
+ * Lo que NO se recibe, porque son columnas generadas:
+ *   * `neto`     = round(importe_lista * (100 - porcentaje_dto) / 100, 2)
+ *   * `totalIva` = round(neto * porcentaje_iva / 100, 2)
+ */
+/*
+ * `z.number()` y NO `z.coerce.number()` en los campos de plata del cuerpo.
+ *
+ * `coerce` pasa el valor por `Number()` antes de validar, y `Number(null)` es
+ * `0`: un renglon con `"importeLista": null` entraba como un renglon de cero
+ * pesos en lugar de dar 400. Tambien convierte un campo ausente en `NaN`, que
+ * el mapeo reporta como `tipo_invalido` en vez de `requerido`.
+ *
+ * En un cuerpo JSON la coercion no hace falta —los numeros llegan como
+ * numeros— y lo unico que agrega es aceptar basura en silencio. En los filtros
+ * de query si hace falta, porque ahi todo llega como texto.
  */
 const renglonComprobante = z
   .object({
     idProducto: uuidSchema,
-    cantidad: z.coerce.number().positive().max(MAX_CANTIDAD),
-    totalSinIva: z.coerce.number().min(0).max(MAX_IMPORTE),
-    porcentajeIva: z.coerce.number().min(0).max(100),
+    cantidad: z.number().positive().max(MAX_CANTIDAD),
+    importeLista: z.number().min(0).max(MAX_IMPORTE),
+    /** Descuento de linea. Baja el importe de verdad. */
+    porcentajeDto: z.number().min(0).max(100).default(0),
+    porcentajeIva: z.number().min(0).max(100),
   })
   .strict();
 
@@ -147,7 +163,12 @@ export const crearComprobanteBody = z
     numero: numeroComprobante.optional(),
     /** Sin fecha, `CURRENT_DATE` (es el default de la columna). */
     fechaEmision: z.string().date('debe ser una fecha AAAA-MM-DD').optional(),
-    porcentajeDto: z.coerce.number().min(0).max(100).default(0),
+    /**
+     * Descuento de cabecera. Baja el importe: se prorratea por alicuota de
+     * IVA sobre la suma de los netos de renglon. Es ADEMAS del descuento de
+     * cada linea, y se aplica despues.
+     */
+    porcentajeDto: z.number().min(0).max(100).default(0),
     /** El PDF, ya subido con POST /archivos. */
     idArchivo: uuidSchema.optional(),
     /* El tope no es un limite del negocio sino de la peticion: una cabecera

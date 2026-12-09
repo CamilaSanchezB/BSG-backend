@@ -109,9 +109,20 @@ export interface RenglonComprobante {
     simboloUnidad: string;
   };
   cantidad: number;
-  totalSinIva: number;
+  /** Importe del renglon ENTERO antes del descuento de linea. */
+  importeLista: number;
+  /** Descuento de linea, 0-100. Baja el importe. */
+  porcentajeDto: number;
+  /** Columna generada: `round(importe_lista * (100 - porcentaje_dto) / 100, 2)`. */
+  neto: number;
   porcentajeIva: number;
-  /** Columna generada: `round(total_sin_iva * porcentaje_iva / 100, 2)`. */
+  /**
+   * IVA del renglon sobre su neto, columna generada.
+   *
+   * **Informativo.** El IVA que vale es el de la cabecera, que se calcula por
+   * alicuota DESPUES del descuento de cabecera; la suma de estos puede
+   * diferir de aquel por redondeo. Ver `crear`.
+   */
   totalIva: number;
 }
 
@@ -137,7 +148,10 @@ export interface FiltroComprobantes {
 export interface RenglonParaInsertar {
   idProducto: string;
   cantidad: number;
-  totalSinIva: number;
+  /** Importe del renglon entero antes del descuento de linea. */
+  importeLista: number;
+  /** Descuento de linea, 0-100. */
+  porcentajeDto: number;
   porcentajeIva: number;
 }
 
@@ -330,14 +344,17 @@ export const comprobantesRepository = {
       descripcion: string;
       simbolo: string;
       cantidad: string;
-      total_sin_iva: string;
+      importe_lista: string;
+      porcentaje_dto: string;
+      neto: string;
       porcentaje_iva: string;
       total_iva: string;
     }>(
       `SELECT dc.id_detalle_comprobante,
               pr.id_producto, pr.codigo, pr.descripcion,
               um.simbolo,
-              dc.cantidad, dc.total_sin_iva, dc.porcentaje_iva, dc.total_iva
+              dc.cantidad, dc.importe_lista, dc.porcentaje_dto, dc.neto,
+              dc.porcentaje_iva, dc.total_iva
          FROM detalle_comprobantes dc
          JOIN productos pr       ON pr.id_producto = dc.id_producto
          JOIN unidades_medida um ON um.id_unidad_medida = pr.id_unidad_medida
@@ -355,7 +372,9 @@ export const comprobantesRepository = {
         simboloUnidad: f.simbolo,
       },
       cantidad: Number(f.cantidad),
-      totalSinIva: Number(f.total_sin_iva),
+      importeLista: Number(f.importe_lista),
+      porcentajeDto: Number(f.porcentaje_dto),
+      neto: Number(f.neto),
       porcentajeIva: Number(f.porcentaje_iva),
       totalIva: Number(f.total_iva),
     }));
@@ -501,14 +520,29 @@ export const comprobantesRepository = {
   },
 
   /**
-   * Inserta la cabecera con los totales ya sumados de los renglones.
+   * Inserta la cabecera con los totales ya calculados de los renglones.
    *
-   * La suma va en SQL sobre `numeric` y repite la aritmetica de las columnas
-   * generadas: se redondea el neto de cada renglon a dos decimales, se
-   * calcula su IVA con `round(neto * iva / 100, 2)` y recien despues se
-   * suman. Hecha en JavaScript, la misma cuenta con coma flotante puede dar
-   * un centesimo de diferencia contra `sum(detalle.total_iva)`, y entonces la
-   * cabecera y el detalle de la misma factura no cierran.
+   * Toda la aritmetica va en SQL sobre `numeric`, nunca en coma flotante de
+   * JavaScript, y en ESTE orden exacto:
+   *
+   *   1. neto de cada renglon      round(importe_lista * (100 - dto_linea) / 100, 2)
+   *   2. neto por alicuota         suma EXACTA de los netos de esa alicuota
+   *   3. base de cada alicuota     round(neto_alicuota * (100 - dto_cabecera) / 100, 2)
+   *   4. IVA de cada alicuota      round(base_alicuota * alicuota / 100, 2)
+   *   5. total_sin_iva = suma de las bases; total_iva = suma de los IVA
+   *
+   * **Por que el descuento de cabecera se prorratea POR ALICUOTA** y no sobre
+   * el total: si una factura tiene renglones al 21 % y al 10,5 %, el descuento
+   * tiene que bajar las dos bases en proporcion. Aplicado sobre el total, el
+   * IVA dejaria de corresponder a su base imponible, que es justamente lo que
+   * un comprobante tiene que poder demostrar.
+   *
+   * **Por que el IVA se calcula por alicuota y no sumando el de cada renglon.**
+   * `round(a + b) != round(a) + round(b)`: dos renglones de 0.03 al 21 % dan
+   * 0.01 cada uno sumando por renglon (0.02) y 0.01 en total calculando sobre
+   * la base de la alicuota. El criterio fiscal es el segundo —una base y un
+   * IVA por alicuota—, asi que la cabecera manda y
+   * `detalle_comprobantes.total_iva` queda informativo.
    *
    * La normalizacion de la numeracion (`lpad`) tambien va aqui, por las filas
    * que entren por otro camino que la API.
@@ -528,7 +562,22 @@ export const comprobantesRepository = {
     },
   ): Promise<string> {
     const { rows } = await cliente.query<{ id_comprobante: string }>(
-      `INSERT INTO comprobantes
+      `WITH renglon AS (
+         SELECT * FROM unnest($9::numeric[], $10::numeric[], $11::numeric[])
+                  AS r(importe_lista, dto_linea, alicuota)
+       ),
+       por_alicuota AS (
+         SELECT alicuota,
+                sum(round(importe_lista * (100 - dto_linea) / 100, 2)) AS neto
+           FROM renglon
+          GROUP BY alicuota
+       ),
+       base AS (
+         SELECT alicuota,
+                round(neto * (100 - $8::numeric) / 100, 2) AS base
+           FROM por_alicuota
+       )
+       INSERT INTO comprobantes
               (id_partner, id_archivo, tipo, letra, punto_venta, numero,
                fecha_emision, porcentaje_dto, total_sin_iva, total_iva)
        SELECT $1::uuid, $2::uuid,
@@ -536,9 +585,9 @@ export const comprobantesRepository = {
               lpad($5::text, 5, '0'), lpad($6::text, 8, '0'),
               coalesce($7::date, CURRENT_DATE),
               $8::numeric,
-              coalesce(sum(round(r.neto, 2)), 0),
-              coalesce(sum(round(round(r.neto, 2) * r.iva / 100, 2)), 0)
-         FROM unnest($9::numeric[], $10::numeric[]) AS r(neto, iva)
+              coalesce(sum(base), 0),
+              coalesce(sum(round(base * alicuota / 100, 2)), 0)
+         FROM base
        RETURNING id_comprobante`,
       [
         datos.idPartner,
@@ -549,7 +598,8 @@ export const comprobantesRepository = {
         datos.numero,
         datos.fechaEmision,
         datos.porcentajeDto,
-        datos.renglones.map((r) => r.totalSinIva),
+        datos.renglones.map((r) => r.importeLista),
+        datos.renglones.map((r) => r.porcentajeDto),
         datos.renglones.map((r) => r.porcentajeIva),
       ],
     );
@@ -567,15 +617,19 @@ export const comprobantesRepository = {
   ): Promise<number> {
     const { rowCount } = await cliente.query(
       `INSERT INTO detalle_comprobantes
-              (id_comprobante, id_producto, cantidad, total_sin_iva, porcentaje_iva)
-       SELECT $1::uuid, r.id_producto, r.cantidad, round(r.neto, 2), r.iva
-         FROM unnest($2::uuid[], $3::numeric[], $4::numeric[], $5::numeric[])
-                AS r(id_producto, cantidad, neto, iva)`,
+              (id_comprobante, id_producto, cantidad,
+               importe_lista, porcentaje_dto, porcentaje_iva)
+       SELECT $1::uuid, r.id_producto, r.cantidad,
+              round(r.importe_lista, 2), r.dto, r.iva
+         FROM unnest($2::uuid[], $3::numeric[], $4::numeric[],
+                     $5::numeric[], $6::numeric[])
+                AS r(id_producto, cantidad, importe_lista, dto, iva)`,
       [
         idComprobante,
         renglones.map((r) => r.idProducto),
         renglones.map((r) => r.cantidad),
-        renglones.map((r) => r.totalSinIva),
+        renglones.map((r) => r.importeLista),
+        renglones.map((r) => r.porcentajeDto),
         renglones.map((r) => r.porcentajeIva),
       ],
     );

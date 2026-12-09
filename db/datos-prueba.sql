@@ -231,24 +231,29 @@ SELECT v.codigo, v.descripcion, v.tipo::tipo_producto, um.id_unidad_medida, true
   JOIN unidades_medida um ON um.codigo = v.unidad
 ON CONFLICT (codigo) DO NOTHING;
 
--- Los renglones. `total_sin_iva` es el neto del renglon ENTERO, no el
--- unitario: 4 horas a 150 son 600.00, y 2 licencias a 200 son 400.00. El
--- unitario lo deriva el panel dividiendo por `cantidad`.
+-- Los renglones. `importe_lista` es el importe del renglon ENTERO antes del
+-- descuento de linea, no el unitario: 4 horas a 150 son 600.00, y 2 licencias
+-- a 200 son 400.00. El unitario lo deriva el panel dividiendo por `cantidad`.
 --
--- `total_iva` no se escribe: es una columna generada,
--- round(total_sin_iva * porcentaje_iva / 100, 2). Al 21 % dan 126.00 y 84.00,
--- que suman los 210.00 de la cabecera.
+-- Van sin descuento (`porcentaje_dto` queda en su default 0), asi que el neto
+-- coincide con el bruto y la cabecera de 1000 + 210 cierra. Para probar el
+-- descuento conviene cargar un comprobante nuevo desde el alta, no torcer
+-- este, que es el que sostiene la rama del explorador.
+--
+-- Ni `neto` ni `total_iva` se escriben: son columnas generadas (migracion
+-- 006). Al 21 % el IVA da 126.00 y 84.00, que suman los 210.00 de la
+-- cabecera.
 --
 -- `detalle_comprobantes` no tiene clave natural, asi que la idempotencia va
 -- con NOT EXISTS sobre (comprobante, producto) y no con ON CONFLICT.
 INSERT INTO detalle_comprobantes (id_comprobante, id_producto, cantidad,
-                                  total_sin_iva, porcentaje_iva)
+                                  importe_lista, porcentaje_iva)
 SELECT '22222222-2222-4222-8222-222222222222',
-       pr.id_producto, v.cantidad, v.neto, 21.00
+       pr.id_producto, v.cantidad, v.importe_lista, 21.00
   FROM (VALUES
           ('SRV-SOP',   4.0000, 600.00),
           ('LIC-PANEL', 2.0000, 400.00)
-       ) AS v(codigo, cantidad, neto)
+       ) AS v(codigo, cantidad, importe_lista)
   JOIN productos pr ON pr.codigo = v.codigo
  WHERE EXISTS (
          SELECT 1 FROM comprobantes c

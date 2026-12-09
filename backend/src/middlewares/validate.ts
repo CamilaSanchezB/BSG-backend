@@ -95,10 +95,17 @@ function mapearIssue(issue: ZodIssue): CampoInvalido {
 
     case 'unrecognized_keys':
       /* El campo no viene en la ruta sino en `keys`: se nombra el primero
-         para que el cliente sepa cual sobra. */
+         para que el cliente sepa cual sobra.
+         El filtro descarta solo el segmento vacio, NO los valores falsy: con
+         `filter(Boolean)` el indice 0 de un array desaparecia —`0` es falsy—
+         y un campo no permitido en el primer renglon salia como
+         "renglones.totalSinIva" en vez de "renglones.0.totalSinIva". El
+         cliente necesita el indice para saber donde pintar el error. */
       return {
         ...base,
-        campo: [...issue.path, issue.keys[0] ?? ''].filter(Boolean).join('.'),
+        campo: [...issue.path, issue.keys[0] ?? '']
+          .filter((segmento) => segmento !== '')
+          .join('.'),
         codigo: 'campo_no_permitido',
         opciones: issue.keys,
       };
