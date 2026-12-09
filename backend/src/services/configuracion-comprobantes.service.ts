@@ -15,6 +15,7 @@ import {
   type SerieComprobante,
   type TipoComprobante,
 } from '../repositories/configuracion-comprobantes.repository.js';
+import { etiquetaSerie } from '../repositories/comprobantes.repository.js';
 import { BadRequestError, ConflictError, NotFoundError } from '../utils/errors.js';
 import { auditar } from '../utils/audit.js';
 import type { CampoInvalido } from '../middlewares/validate.js';
@@ -144,7 +145,7 @@ export const configuracionComprobantesService = {
          el medio, que es justo el caso de quien se equivoco al tipear. */
       if (maximo !== null && entrada.proximoNumero <= maximo) {
         throw new ConflictError(
-          `La serie ${antes.tipo} ${antes.letra} ${antes.puntoVenta} ya emitio el numero ` +
+          `La serie ${etiquetaSerie(antes)} ya emitio el numero ` +
             `${String(maximo).padStart(8, '0')}: el proximo tiene que ser mayor que ese.`,
         );
       }
@@ -173,7 +174,7 @@ export const configuracionComprobantesService = {
       ip: contexto.ip,
       requestId: contexto.requestId,
       metadatos: {
-        serie: `${antes.tipo} ${antes.letra} ${antes.puntoVenta}`,
+        serie: etiquetaSerie(antes),
         ...(entrada.proximoNumero !== undefined
           ? { proximoDesde: antes.proximoNumero, proximoHacia: despues.proximoNumero }
           : {}),

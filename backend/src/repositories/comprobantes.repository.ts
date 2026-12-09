@@ -63,6 +63,33 @@ export function etiquetaComprobante(c: {
   return `${c.tipo} ${c.letra} ${c.puntoVenta.padStart(5, '0')}-${c.numero.padStart(8, '0')}`;
 }
 
+/**
+ * Rotulo de una serie: `PPTO X 00000`. La etiqueta de un comprobante sin su
+ * numero, que es lo que una serie es.
+ *
+ * ESTE FORMATO ES CARGA PORTANTE, no decoracion de un mensaje de error.
+ *
+ * La API no devuelve un campo con el rotulo de la serie —el panel lo arma con
+ * los tres codigos, que si vienen—, pero este texto si sale del servidor
+ * dentro de dos mensajes de 409 que el panel muestra tal cual: el de fijar un
+ * `proximo_numero` ya emitido y el de una serie desactivada. La celda "Serie"
+ * del panel esta construida para CONTENER esta subcadena exacta (muestra
+ * "Presupuesto · PPTO X 00000") justamente para que una persona pueda cruzar
+ * el cartel de error con la fila de la tabla.
+ *
+ * Si alguien "mejora" estos mensajes para que digan el nombre del tipo en vez
+ * del codigo, nada falla y nada avisa: simplemente el error y la fila dejan de
+ * poder cruzarse. Por eso el formato vive en una sola funcion y con este
+ * comentario, y no suelto en tres template strings como estaba.
+ */
+export function etiquetaSerie(s: {
+  tipo: string;
+  letra: string;
+  puntoVenta: string;
+}): string {
+  return `${s.tipo} ${s.letra} ${s.puntoVenta.padStart(5, '0')}`;
+}
+
 export interface PartnerDeComprobante {
   /** El mismo uuid que `GET /partners` devuelve como `idCliente`. */
   idPartner: string;
@@ -540,11 +567,11 @@ export const comprobantesRepository = {
             AND punto_venta = lpad($3::text, 5, '0')`,
         [serie.tipo, serie.letra, serie.puntoVenta],
       );
-      const etiquetaSerie = `${serie.tipo} ${serie.letra} ${serie.puntoVenta.padStart(5, '0')}`;
+      const rotulo = etiquetaSerie(serie);
       throw new NumeracionAgotadaError(
         estado[0] && !estado[0].activa
-          ? `La serie ${etiquetaSerie} esta desactivada: no se le pueden asignar numeros`
-          : `La numeracion de la serie ${etiquetaSerie} esta agotada`,
+          ? `La serie ${rotulo} esta desactivada: no se le pueden asignar numeros`
+          : `La numeracion de la serie ${rotulo} esta agotada`,
       );
     }
 
