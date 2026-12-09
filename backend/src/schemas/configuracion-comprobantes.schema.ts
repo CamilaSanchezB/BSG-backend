@@ -34,6 +34,22 @@ const puntoVentaPorOmision = z
  */
 export const actualizarTipoBody = z
   .object({
+    /**
+     * El nombre que se muestra.
+     *
+     * Era de solo lectura y se abrio a proposito: de los nueve nombres que la
+     * migracion 007 sembro, cuatro estaban mal —los habiamos inferido entre el
+     * backend y el panel— y corregirlos costo una pregunta a la usuaria y dos
+     * migraciones. Editable, el proximo nombre mal lo arregla ella en la
+     * pantalla.
+     *
+     * El minimo de 2 con `trim` no es un capricho: el `coalesce` al codigo
+     * del listado cubre la fila ausente, no una descripcion vacia guardada a
+     * proposito, y eso dejaria el listado con etiquetas en blanco. El CHECK
+     * `tc_descripcion_chk` tambien lo rechaza; aca se traduce a un 400 con
+     * campo en vez de un 500.
+     */
+    descripcion: z.string().trim().min(2).max(60).optional(),
     activo: z.boolean().optional(),
     letraPorOmision: letraComprobante.nullable().optional(),
     letraFija: z.boolean().optional(),
@@ -48,6 +64,7 @@ export const actualizarTipoBody = z
   .strict()
   .refine(
     (d) =>
+      d.descripcion !== undefined ||
       d.activo !== undefined ||
       d.letraPorOmision !== undefined ||
       d.letraFija !== undefined ||

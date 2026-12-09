@@ -168,6 +168,7 @@ export const configuracionComprobantesRepository = {
   async actualizarTipo(
     tipo: string,
     cambios: {
+      descripcion?: string | undefined;
       activo?: boolean | undefined;
       letraPorOmision?: string | null | undefined;
       letraFija?: boolean | undefined;
@@ -183,7 +184,8 @@ export const configuracionComprobantesRepository = {
 
     const { rowCount } = await query(
       `UPDATE tipos_comprobantes
-          SET activo               = coalesce($2, activo),
+          SET descripcion          = coalesce($12, descripcion),
+              activo               = coalesce($2, activo),
               letra_por_omision    = CASE WHEN $3::boolean
                                           THEN $4::letra_comprobante
                                           ELSE letra_por_omision END,
@@ -211,6 +213,7 @@ export const configuracionComprobantesRepository = {
         tocaIva ? cambios.porcentajeIvaPorOmision : null,
         cambios.loNumeraElSistema ?? null,
         cambios.fechaActualizacionEsperada ?? null,
+        cambios.descripcion ?? null,
       ],
     );
     return (rowCount ?? 0) > 0;

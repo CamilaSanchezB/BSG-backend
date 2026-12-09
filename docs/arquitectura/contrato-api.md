@@ -2064,9 +2064,17 @@ Una fila por valor del enum `tipo_comprobante`, las nueve, por `orden`.
 }
 ```
 
-Los valores sembrados son los que el panel tenía hardcodeados: `PPTO` con
-letra `X` fija, punto de venta `00000`, numerado por el sistema y signo
-neutro; `FC` con letra `C` **no** fija y signo suma; el resto sin letra ni
+Los nueve nombres están **confirmados por la usuaria** (migración 009):
+Presupuesto, Remito, Factura, Factura de crédito electrónica, Nota de crédito,
+Nota de crédito electrónica, Nota de débito, Recibo y Orden de pago. `FCE` y
+`NCE` son el régimen de **Factura de Crédito Electrónica MiPyME** (ley 27440),
+**no** comprobantes de exportación: la `E` del enum de *letras* es
+Exportación, pero la de estos dos *tipos* es Electrónica, y una no implica la
+otra. La 007 los había sembrado mal.
+
+El resto de los valores sembrados son los que el panel tenía hardcodeados:
+`PPTO` con letra `X` fija, punto de venta `00000`, numerado por el sistema y
+signo neutro; `FC` con letra `C` **no** fija y signo suma; el resto sin letra ni
 punto de venta por omisión, IVA 21, transcritos, y signo suma para `FCE`,
 `ND` y `RC`, resta para `NC`, `NCE` y `OP`.
 
@@ -2082,26 +2090,39 @@ guarda `"00003"`.
 
 ### `PATCH /configuracion/comprobantes/tipos/:tipo`
 
-Editable: `activo`, `letraPorOmision`, `letraFija`, `puntoVentaPorOmision`,
-`porcentajeIvaPorOmision`, `loNumeraElSistema`. Más `fechaActualizacion` como
-testigo de concurrencia, con **409** si llega viejo. Devuelve **200** con el
-tipo completo.
+Editable: `descripcion`, `activo`, `letraPorOmision`, `letraFija`,
+`puntoVentaPorOmision`, `porcentajeIvaPorOmision`, `loNumeraElSistema`. Más
+`fechaActualizacion` como testigo de concurrencia, con **409** si llega viejo.
+Devuelve **200** con el tipo completo.
 
 Los tres campos anulables distinguen «no lo mandes» (no se toca) de `null`
 (se borra la propuesta).
 
-**`descripcion`, `orden` y `signo` son de sólo lectura** (**400**
-`campo_no_permitido`). Los dos primeros son datos del tipo; el `signo` sobre
-todo: que una nota de crédito reste no es algo que se configure, y dejarlo
-editable invita a romper el saldo del partner desde una pantalla de
-preferencias. Vienen en la respuesta justamente para que el panel no los
-adivine — si un tipo se renombra, se muestra renombrado sin tocar el panel.
+**`orden` y `signo` son de sólo lectura** (**400** `campo_no_permitido`), y
+el `signo` sobre todo: que una nota de crédito reste no es algo que se
+configure, y dejarlo editable invita a romper el saldo del partner desde una
+pantalla de preferencias.
+
+**`descripcion` sí es editable, y lo es por experiencia.** Empezó de sólo
+lectura, como dato del tipo. Resultó que de los nueve nombres que sembró la
+migración 007 **cuatro estaban mal** —los habíamos inferido entre el backend y
+el panel, sin preguntar— y corregirlos costó una pregunta a la usuaria y dos
+migraciones (008 y 009). Editable, el próximo nombre equivocado se arregla en
+la pantalla y lo que se imprime se arregla solo.
+
+Mínimo 2 caracteres y máximo 60, con `trim` antes de medir. El mínimo importa:
+el `coalesce` al código del listado cubre la fila ausente, **no** una
+descripción vacía guardada a propósito, y eso dejaría el listado con etiquetas
+en blanco. `null` da **400** `tipo_invalido`: el nombre no se puede borrar,
+sólo cambiar.
 
 | situación | respuesta |
 |---|---|
 | `tipo` fuera del enum | **400** `valor_no_permitido` |
 | cuerpo sin ningún campo editable | **400** |
 | quedaría `letraFija: true` sin letra | **400** `invalido` en `letraFija` |
+| `descripcion` de menos de 2 o más de 60 caracteres (ya con trim) | **400** |
+| `descripcion: null` | **400** `tipo_invalido` |
 | `porcentajeIvaPorOmision` fuera de 0–100 | **400** |
 | `puntoVentaPorOmision` con algo que no sea dígito | **400** `formato_invalido` |
 | testigo viejo | **409** |

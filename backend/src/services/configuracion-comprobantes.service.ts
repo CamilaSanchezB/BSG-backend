@@ -34,6 +34,7 @@ export const configuracionComprobantesService = {
     actor: UsuarioAutenticado,
     tipo: string,
     entrada: {
+      descripcion?: string | undefined;
       activo?: boolean | undefined;
       letraPorOmision?: string | null | undefined;
       letraFija?: boolean | undefined;
@@ -88,6 +89,9 @@ export const configuracionComprobantesService = {
       requestId: contexto.requestId,
       metadatos: {
         tipo,
+        ...(entrada.descripcion !== undefined
+          ? { descripcionDesde: antes.descripcion, descripcionHacia: despues.descripcion }
+          : {}),
         ...(entrada.activo !== undefined
           ? { activoDesde: antes.activo, activoHacia: despues.activo }
           : {}),

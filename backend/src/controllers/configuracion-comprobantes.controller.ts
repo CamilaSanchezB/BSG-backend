@@ -29,6 +29,7 @@ export const configuracionComprobantesController = {
         actorDe(req),
         tipo,
         {
+          descripcion: body.descripcion,
           activo: body.activo,
           letraPorOmision: body.letraPorOmision,
           letraFija: body.letraFija,
