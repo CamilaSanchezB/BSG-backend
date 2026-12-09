@@ -42,6 +42,18 @@ services:
       - ./db/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
       - ./db/seed.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
       - ./db/docker/03-search-path.sql:/docker-entrypoint-initdb.d/03-search-path.sql:ro
+      # Migraciones POSTERIORES al dump de schema.sql.
+      #
+      # Las migraciones 001 a 005 NO van aca: schema.sql es un dump de pgadmin
+      # tomado despues de aplicarlas, asi que ya vienen adentro. La 006 se
+      # aplico despues de ese dump, y sin montarla un volumen nuevo levanta
+      # con `detalle_comprobantes.total_sin_iva` en lugar de `importe_lista`
+      # y el modulo de comprobantes falla contra su propia base.
+      #
+      # Cada migracion nueva que se aplique antes de regenerar el dump tiene
+      # que sumarse aca. Si alguna vez se regenera schema.sql desde una base
+      # al dia, estas lineas se pueden sacar.
+      - ./db/migraciones/006-descuento-por-renglon.sql:/docker-entrypoint-initdb.d/04-migracion-006.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-basalto} -d basalto"]
       interval: 10s
