@@ -80,6 +80,8 @@ export interface ArchivoDeComprobante {
 export interface Comprobante {
   idComprobante: string;
   tipo: string;
+  /** Texto del tipo, de `tipos_comprobantes.descripcion`. */
+  tipoDescripcion: string;
   letra: string;
   /** Cadena: los ceros de adelante son parte del numero impreso. */
   puntoVenta: string;
@@ -171,6 +173,7 @@ function escaparLike(texto: string): string {
 interface FilaComprobante {
   id_comprobante: string;
   tipo: string;
+  tipo_descripcion: string;
   letra: string;
   punto_venta: string;
   numero: string;
@@ -203,6 +206,13 @@ interface FilaComprobante {
 const SELECT_COMPROBANTE = `
               c.id_comprobante,
               c.tipo::text  AS tipo,
+              /* El codigo decide el aspecto porque es estable; la descripcion
+                 decide el texto porque se mantiene en la configuracion. Mismo
+                 criterio que estadoDescripcion en tickets.
+                 LEFT JOIN y coalesce: si a un tipo le faltara su fila de
+                 configuracion, el comprobante tiene que seguir apareciendo
+                 mostrando el codigo, no desaparecer del listado. */
+              coalesce(tc.descripcion, c.tipo::text) AS tipo_descripcion,
               c.letra::text AS letra,
               c.punto_venta,
               c.numero,
@@ -224,12 +234,14 @@ const SELECT_COMPROBANTE = `
 const FROM_COMPROBANTE = `
          FROM comprobantes c
          JOIN partners p        ON p.id_partner = c.id_partner
-         LEFT JOIN archivos a   ON a.id_archivo = c.id_archivo`;
+         LEFT JOIN archivos a   ON a.id_archivo = c.id_archivo
+         LEFT JOIN tipos_comprobantes tc ON tc.tipo = c.tipo`;
 
 function mapear(f: FilaComprobante): Comprobante {
   return {
     idComprobante: f.id_comprobante,
     tipo: f.tipo,
+    tipoDescripcion: f.tipo_descripcion,
     letra: f.letra,
     puntoVenta: f.punto_venta,
     numero: f.numero,

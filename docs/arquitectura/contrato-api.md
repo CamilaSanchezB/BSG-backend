@@ -1615,6 +1615,7 @@ cargadas en noviembre. `comprobantes_partner_idx` ya es
     {
       "idComprobante": "uuid",
       "tipo": "FC",
+      "tipoDescripcion": "Factura",   // de la configuracion; el texto lo decide ella
       "letra": "A",
       "puntoVenta": "00001",
       "numero": "00000042",
@@ -1643,6 +1644,19 @@ cargadas en noviembre. `comprobantes_partner_idx` ya es
 `archivo` es `null` mientras no se haya subido el PDF. `mimeType` y
 `tamanoBytes` pueden ser `null`: las columnas lo admiten.
 
+**`tipoDescripcion` viene en el listado, en el detalle y nada mas que para
+mostrar.** Es `tipos_comprobantes.descripcion`, y el criterio es el mismo que
+`estadoDescripcion` en tickets: el **codigo** decide el aspecto —los colores,
+los iconos, las agrupaciones— porque es estable; la **descripcion** decide el
+texto porque se mantiene en la configuracion. Un cliente que arme el texto por
+su cuenta se desincroniza en cuanto alguien renombra un tipo, y un cliente que
+pida la configuracion en cada pantalla para pintar una etiqueta hace nueve
+filas de trabajo para nada.
+
+Si a un tipo le faltara su fila de configuracion, `tipoDescripcion` cae al
+codigo (`"FC"`): el comprobante sigue apareciendo en el listado en vez de
+desaparecer, que es lo que haria un JOIN estricto.
+
 Orden: `fecha_emision DESC`, a igual fecha `fecha_creacion DESC`, y a igual
 instante `id_comprobante DESC`. El tercer criterio no es decorativo:
 `fecha_creacion` toma su valor de `now()`, que es el instante de la
@@ -1663,7 +1677,7 @@ Lo mismo que un item del listado, más `renglones[]`:
 // 200
 {
   "idComprobante": "uuid",
-  // ... todos los campos del listado ...
+  // ... todos los campos del listado, `tipoDescripcion` incluido ...
   "renglones": [
     {
       "idDetalleComprobante": "uuid",
@@ -2053,8 +2067,15 @@ Una fila por valor del enum `tipo_comprobante`, las nueve, por `orden`.
 Los valores sembrados son los que el panel tenía hardcodeados: `PPTO` con
 letra `X` fija, punto de venta `00000`, numerado por el sistema y signo
 neutro; `FC` con letra `C` **no** fija y signo suma; el resto sin letra ni
-punto de venta por omisión, IVA 21, transcritos, y signo suma para `R`,
-`FCE`, `ND` y `RC`, resta para `NC`, `NCE` y `OP`.
+punto de venta por omisión, IVA 21, transcritos, y signo suma para `FCE`,
+`ND` y `RC`, resta para `NC`, `NCE` y `OP`.
+
+`R` (Remito) quedó en **`neutro`** junto con el presupuesto (migración 008;
+la 007 lo había sembrado en `suma`, que estaba mal). Un remito documenta el
+movimiento de mercadería, no una deuda: lo que crea la cuenta a cobrar es la
+factura. Si el remito sumara al saldo y después la factura de esa misma
+mercadería también sumara, el saldo del partner **contaría la entrega dos
+veces**.
 
 `puntoVentaPorOmision` se normaliza a 5 dígitos como en el alta: mandar `3`
 guarda `"00003"`.
