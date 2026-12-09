@@ -2188,6 +2188,7 @@ Una fila por `(tipo, letra, punto de venta)`.
     {
       "idSerie": "uuid",
       "tipo": "FC",
+      "tipoDescripcion": "Factura",  // de la configuracion, igual que en comprobantes
       "letra": "A",
       "puntoVenta": "00001",
       "proximoNumero": 43,          // número; se va a asignar en la próxima alta
@@ -2208,6 +2209,11 @@ módulo. No es una inconsistencia: son dos cosas distintas.
 
 `ultimoNumero` y `cantidadComprobantes` salen de `comprobantes`, no de la
 serie: son hechos sobre lo ya emitido.
+
+`tipoDescripcion` viene por la misma razón que en el listado de comprobantes y
+en el explorador: la serie se identifica por `(tipo, letra, puntoVenta)`, que
+son tres códigos, y sin el nombre la pantalla sólo puede mostrar `PPTO`.
+También viene en la respuesta del PATCH.
 
 **Las series se crean solas** en la primera alta de esa combinación,
 arrancando en 1. Nadie tiene que «abrir» una serie antes de facturar, y por

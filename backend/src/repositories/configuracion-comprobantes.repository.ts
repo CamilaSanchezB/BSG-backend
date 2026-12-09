@@ -32,6 +32,15 @@ export interface TipoComprobante {
 export interface SerieComprobante {
   idSerie: string;
   tipo: string;
+  /**
+   * Texto del tipo, de `tipos_comprobantes.descripcion`.
+   *
+   * La serie se identifica por `(tipo, letra, puntoVenta)`, que son codigos;
+   * sin esto la pantalla de Series solo puede mostrar "PPTO" y necesitaria un
+   * mapa de nombres propio, que es justo lo que se desincroniza en cuanto
+   * alguien renombra un tipo.
+   */
+  tipoDescripcion: string;
   letra: string;
   puntoVenta: string;
   /** Numero que se va a asignar en la proxima alta de esta serie. */
@@ -61,6 +70,7 @@ interface FilaTipo {
 interface FilaSerie {
   id_serie_comprobante: string;
   tipo: string;
+  tipo_descripcion: string | null;
   letra: string;
   punto_venta: string;
   proximo_numero: string;
@@ -95,6 +105,7 @@ const SELECT_TIPO = `
 const SELECT_SERIE = `
               s.id_serie_comprobante,
               s.tipo::text  AS tipo,
+              tc.descripcion AS tipo_descripcion,
               s.letra::text AS letra,
               s.punto_venta,
               s.proximo_numero,
@@ -129,6 +140,7 @@ function mapearSerie(f: FilaSerie): SerieComprobante {
   return {
     idSerie: f.id_serie_comprobante,
     tipo: f.tipo,
+    tipoDescripcion: f.tipo_descripcion ?? f.tipo,
     letra: f.letra,
     puntoVenta: f.punto_venta,
     proximoNumero: Number(f.proximo_numero),
@@ -223,6 +235,7 @@ export const configuracionComprobantesRepository = {
     const { rows } = await query<FilaSerie>(
       `SELECT ${SELECT_SERIE}
          FROM series_comprobantes s
+         LEFT JOIN tipos_comprobantes tc ON tc.tipo = s.tipo
         ORDER BY s.tipo, s.letra, s.punto_venta`,
     );
     return rows.map(mapearSerie);
@@ -231,6 +244,7 @@ export const configuracionComprobantesRepository = {
   async obtenerSerie(idSerie: string): Promise<SerieComprobante | null> {
     const { rows } = await query<FilaSerie>(
       `SELECT ${SELECT_SERIE} FROM series_comprobantes s
+         LEFT JOIN tipos_comprobantes tc ON tc.tipo = s.tipo
         WHERE s.id_serie_comprobante = $1`,
       [idSerie],
     );
