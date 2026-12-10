@@ -20,6 +20,7 @@ import {
   type UsuarioListado,
 } from '../repositories/usuarios.repository.js';
 import { invitacionesRepository } from '../repositories/invitaciones.repository.js';
+import { areasService } from './areas.service.js';
 import { authService, CENTINELA_SIN_CREDENCIAL } from './auth.service.js';
 import { env } from '../config/env.js';
 import {
@@ -127,6 +128,7 @@ export const usuariosService = {
       roles: string[];
       esAgente: boolean;
       idClientes: string[];
+      idAreaPredeterminada?: string | null | undefined;
     },
     contexto: Contexto,
   ): Promise<UsuarioCreado> {
@@ -136,6 +138,14 @@ export const usuariosService = {
 
     await this.validarRoles(entrada.roles);
     await this.validarClientes(entrada.idClientes);
+
+    const idAreaPredeterminada = entrada.idAreaPredeterminada ?? null;
+    if (idAreaPredeterminada !== null) {
+      if (entrada.esAgente) {
+        throw new BadRequestError('Un agente interno no tiene area predeterminada');
+      }
+      await areasService.validarActiva(idAreaPredeterminada, 'idAreaPredeterminada');
+    }
 
     const { token, tokenHash } = nuevoToken();
 
@@ -150,6 +160,7 @@ export const usuariosService = {
         roles: entrada.roles,
         esAgente: entrada.esAgente,
         idClientes: entrada.idClientes,
+        idAreaPredeterminada,
       });
 
       const invitacion = await invitacionesRepository.crear(cliente, {
@@ -255,6 +266,7 @@ export const usuariosService = {
       roles?: string[] | undefined;
       esAgente?: boolean | undefined;
       idClientes?: string[] | undefined;
+      idAreaPredeterminada?: string | null | undefined;
     },
     contexto: Contexto,
   ): Promise<UsuarioDetalleConInvitacion> {
@@ -300,10 +312,24 @@ export const usuariosService = {
       );
     }
 
+    if (esAgenteFinal && entrada.idAreaPredeterminada != null) {
+      throw new BadRequestError('Un agente interno no tiene area predeterminada');
+    }
+    if (entrada.idAreaPredeterminada != null) {
+      await areasService.validarActiva(entrada.idAreaPredeterminada, 'idAreaPredeterminada');
+    }
+
+    /* Si el usuario pasa a agente interno, se limpia el area predeterminada. */
+    const idAreaFinal =
+      esAgenteFinal && antes.areaPredeterminada !== null
+        ? null
+        : entrada.idAreaPredeterminada;
+
     await withTransaction(async (cliente) => {
       await usuariosAdminRepository.actualizarDatos(cliente, idUsuario, {
         nombre: entrada.nombre,
         activo: entrada.activo,
+        idAreaPredeterminada: idAreaFinal,
       });
       if (entrada.roles !== undefined) {
         await usuariosAdminRepository.reemplazarRoles(cliente, idUsuario, entrada.roles);

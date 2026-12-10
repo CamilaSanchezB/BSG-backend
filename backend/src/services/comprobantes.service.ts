@@ -29,6 +29,8 @@ import {
   type RenglonParaInsertar,
 } from '../repositories/comprobantes.repository.js';
 import { configuracionComprobantesRepository } from '../repositories/configuracion-comprobantes.repository.js';
+import { listasPreciosRepository } from '../repositories/listas-precios.repository.js';
+import { partnersRepository } from '../repositories/partners.repository.js';
 import { BadRequestError, ConflictError, NotFoundError } from '../utils/errors.js';
 import { auditar } from '../utils/audit.js';
 import type { CampoInvalido } from '../middlewares/validate.js';
@@ -136,6 +138,7 @@ export const comprobantesService = {
       fechaEmision?: string | undefined;
       porcentajeDto: number;
       idArchivo?: string | undefined;
+      idListaPrecio?: string | undefined;
       renglones: readonly RenglonParaInsertar[];
     },
     contexto: Contexto,
@@ -229,6 +232,35 @@ export const comprobantesService = {
       campos.push(...(await this.validarArchivo(entrada.idArchivo, null)));
     }
 
+    if (entrada.idListaPrecio !== undefined) {
+      const lista = await listasPreciosRepository.obtenerPorId(entrada.idListaPrecio);
+      if (!lista) {
+        campos.push({
+          campo: 'idListaPrecio',
+          codigo: 'invalido',
+          problema: 'la lista de precios no existe',
+        });
+      } else if (!lista.activo) {
+        campos.push({
+          campo: 'idListaPrecio',
+          codigo: 'invalido',
+          problema: 'la lista de precios esta inactiva',
+        });
+      } else {
+        const partner = await partnersRepository.obtenerPorId(
+          entrada.idPartner,
+          usuario.partnersHabilitados,
+        );
+        if (partner !== null && lista.clasificacion !== partner.clasificacion) {
+          campos.push({
+            campo: 'idListaPrecio',
+            codigo: 'invalido',
+            problema: `la lista es de ${lista.clasificacion} y el partner es de tipo ${partner.clasificacion}`,
+          });
+        }
+      }
+    }
+
     if (campos.length > 0) {
       throw new BadRequestError('Datos de entrada invalidos', campos);
     }
@@ -265,6 +297,7 @@ export const comprobantesService = {
         const id = await comprobantesRepository.crear(cliente, {
           idPartner: entrada.idPartner,
           idArchivo: entrada.idArchivo ?? null,
+          idListaPrecio: entrada.idListaPrecio ?? null,
           tipo: entrada.tipo,
           letra: entrada.letra,
           puntoVenta: entrada.puntoVenta,

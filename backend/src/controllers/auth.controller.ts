@@ -50,6 +50,7 @@ function vistaUsuario(u: UsuarioAutenticado) {
     roles: u.roles,
     permisos: u.permisos,
     esAgente: u.idAgente !== null,
+    areaPredeterminada: u.areaPredeterminada ?? null,
   };
 }
 

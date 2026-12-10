@@ -167,6 +167,8 @@ export const crearComprobanteBody = z
     porcentajeDto: z.number().min(0).max(100).default(0),
     /** El PDF, ya subido con POST /archivos. */
     idArchivo: uuidSchema.optional(),
+    /** Lista de precios aplicada al comprobante (por defecto la del partner). */
+    idListaPrecio: uuidSchema.optional(),
     /* El tope no es un limite del negocio sino de la peticion: una cabecera
        con decenas de miles de renglones es un problema de disponibilidad
        (A.8.6), no una factura. */

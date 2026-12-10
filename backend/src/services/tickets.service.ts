@@ -17,6 +17,7 @@ import {
 } from '../utils/errors.js';
 import { auditar } from '../utils/audit.js';
 import { archivosService } from './archivos.service.js';
+import { areasService } from './areas.service.js';
 import { withTransaction } from '../config/db.js';
 import type { AdjuntoListado } from '../repositories/archivos.repository.js';
 import type { UsuarioAutenticado } from '../types/auth.js';
@@ -73,6 +74,8 @@ export interface CrearTicketEntrada {
   prioridad: 'baja' | 'media' | 'alta' | 'critica';
   /** Solo lo envian los agentes internos; el usuario de cliente lo hereda. */
   idCliente?: string | undefined;
+  /** Area opcional. Si un usuario de cliente la omite, toma su area predeterminada. */
+  idArea?: string | null | undefined;
   idArchivos: string[];
 }
 
@@ -80,6 +83,7 @@ export interface ActualizarTicketEntrada {
   estado?: EstadoTicket | undefined;
   prioridad?: 'baja' | 'media' | 'alta' | 'critica' | undefined;
   idAgente?: string | null | undefined;
+  idArea?: string | null | undefined;
   fechaActualizacion?: string | undefined;
 }
 
@@ -95,6 +99,19 @@ function paginar(pagina: number, porPagina: number, total: number) {
   return { pagina, porPagina, total, totalPaginas: Math.ceil(total / porPagina) };
 }
 
+/**
+ * Si es usuario de cliente y NO tiene permiso `tickets_cliente` (lectura),
+ * solo puede operar sobre los tickets creados por sus propios vinculos
+ * `usuarios_clientes`. Si es interno o tiene `tickets_cliente`, devuelve null
+ * (sin restriccion de autor).
+ */
+function alcanceUsuarioCliente(usuario: UsuarioAutenticado): string[] | null {
+  if (usuario.partnersHabilitados.length === 0) return null;
+  const veTodos = usuario.permisos.some((p) => p.modulo === 'tickets_cliente' && p.lectura);
+  if (veTodos) return null;
+  return usuario.vinculosCliente.map((v) => v.idUsuarioCliente);
+}
+
 export const ticketsService = {
   async listar(
     usuario: UsuarioAutenticado,
@@ -102,6 +119,7 @@ export const ticketsService = {
   ): Promise<ListarTicketsSalida> {
     const { total, items } = await ticketsRepository.listar({
       partnersHabilitados: usuario.partnersHabilitados,
+      usuariosClienteHabilitados: alcanceUsuarioCliente(usuario),
       estado: entrada.estado,
       idCliente: entrada.idCliente,
       limite: entrada.porPagina,
@@ -115,7 +133,11 @@ export const ticketsService = {
     usuario: UsuarioAutenticado,
     idTicket: string,
   ): Promise<TicketDetalleConAcciones> {
-    const ticket = await ticketsRepository.obtenerPorId(idTicket, usuario.partnersHabilitados);
+    const ticket = await ticketsRepository.obtenerPorId(
+      idTicket,
+      usuario.partnersHabilitados,
+      alcanceUsuarioCliente(usuario),
+    );
 
     /* 404 y no 403 cuando el ticket existe pero esta fuera del alcance: un
        403 confirmaria que ese UUID existe, lo que ya es informacion. */
@@ -210,6 +232,22 @@ export const ticketsService = {
       throw new BadRequestError('El cliente indicado no existe');
     }
 
+    /* Resolucion del area:
+       - Si viene un UUID explicito (agente o usuario de cliente eligiendo otra
+         area): se valida que exista y este activa.
+       - Si viene `null`: queda sin area.
+       - Si se omite (`undefined`) y es usuario de cliente: toma su area
+         predeterminada activa (si tiene). */
+    let idArea: string | null = null;
+    if (entrada.idArea !== undefined) {
+      if (entrada.idArea !== null) {
+        await areasService.validarActiva(entrada.idArea, 'idArea');
+      }
+      idArea = entrada.idArea;
+    } else if (!esInterno && usuario.areaPredeterminada) {
+      idArea = usuario.areaPredeterminada.idArea;
+    }
+
     /* Todo en una transaccion: si el vinculo de los adjuntos falla, el ticket
        no queda creado. Al reves habria tickets a los que el usuario cree
        haberle adjuntado algo. */
@@ -221,6 +259,7 @@ export const ticketsService = {
           /* La FK compuesta de la base exige que este vinculo pertenezca al
              mismo partner del ticket; por eso ambos salen del mismo vinculo. */
           idUsuarioCliente,
+          idArea,
           titulo: entrada.titulo,
           descripcion: entrada.descripcion,
           prioridad: entrada.prioridad,
@@ -277,11 +316,17 @@ export const ticketsService = {
     const actual = await ticketsRepository.obtenerPorId(
       idTicket,
       usuario.partnersHabilitados,
+      alcanceUsuarioCliente(usuario),
     );
     if (!actual) throw new NotFoundError('Ticket no encontrado');
 
-    /* Prioridad y asignacion son gestion interna (A.5.15, menor privilegio). */
-    if (!esAgente && (entrada.prioridad !== undefined || entrada.idAgente !== undefined)) {
+    /* Prioridad, asignacion y area son gestion interna (A.5.15, menor privilegio). */
+    if (
+      !esAgente &&
+      (entrada.prioridad !== undefined ||
+        entrada.idAgente !== undefined ||
+        entrada.idArea !== undefined)
+    ) {
       auditar({
         accion: 'permiso.denegado',
         idUsuario: usuario.idUsuario,
@@ -348,11 +393,16 @@ export const ticketsService = {
       }
     }
 
+    if (entrada.idArea !== undefined && entrada.idArea !== null) {
+      await areasService.validarActiva(entrada.idArea, 'idArea');
+    }
+
     const aplicado = await ticketsRepository.actualizar(idTicket, {
       idEstadoTicket,
       estadoEsFinal,
       prioridad: entrada.prioridad,
       idAgente: entrada.idAgente,
+      idArea: entrada.idArea,
       fechaActualizacionEsperada: entrada.fechaActualizacion,
     });
 
@@ -404,6 +454,7 @@ export const ticketsService = {
     const ticket = await ticketsRepository.obtenerPorId(
       idTicket,
       usuario.partnersHabilitados,
+      alcanceUsuarioCliente(usuario),
     );
     if (!ticket) throw new NotFoundError('Ticket no encontrado');
 
@@ -444,6 +495,7 @@ export const ticketsService = {
     const ticket = await ticketsRepository.obtenerPorId(
       idTicket,
       usuario.partnersHabilitados,
+      alcanceUsuarioCliente(usuario),
     );
     if (!ticket) throw new NotFoundError('Ticket no encontrado');
 

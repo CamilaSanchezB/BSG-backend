@@ -8,6 +8,7 @@ import { Router } from 'express';
 
 import { authRouter } from './auth.routes.js';
 import { ticketsRouter } from './tickets.routes.js';
+import { areasRouter } from './areas.routes.js';
 import { partnersRouter } from './partners.routes.js';
 import { agentesRouter } from './agentes.routes.js';
 import { usuariosRouter } from './usuarios.routes.js';
@@ -35,6 +36,7 @@ apiRouter.get('/health', async (_req, res) => {
 
 apiRouter.use('/auth', authRouter);
 apiRouter.use('/tickets', ticketsRouter);
+apiRouter.use('/areas', areasRouter);
 apiRouter.use('/partners', partnersRouter);
 apiRouter.use('/agentes', agentesRouter);
 apiRouter.use('/usuarios', usuariosRouter);

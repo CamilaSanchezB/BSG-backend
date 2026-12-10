@@ -54,6 +54,7 @@ export const usuariosController = {
         roles: body.roles,
         esAgente: body.esAgente,
         idClientes: body.idClientes,
+        idAreaPredeterminada: body.idAreaPredeterminada,
       },
       { ip: req.ip, requestId: req.requestId },
     );
@@ -74,6 +75,7 @@ export const usuariosController = {
         roles: body.roles,
         esAgente: body.esAgente,
         idClientes: body.idClientes,
+        idAreaPredeterminada: body.idAreaPredeterminada,
       },
       { ip: req.ip, requestId: req.requestId },
     );

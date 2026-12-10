@@ -54,6 +54,7 @@ export const comprobantesController = {
         fechaEmision: body.fechaEmision,
         porcentajeDto: body.porcentajeDto,
         idArchivo: body.idArchivo,
+        idListaPrecio: body.idListaPrecio,
         renglones: body.renglones,
       },
       { ip: req.ip, requestId: req.requestId },

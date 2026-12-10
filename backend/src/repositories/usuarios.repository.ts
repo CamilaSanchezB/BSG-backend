@@ -10,7 +10,7 @@
 import type { PoolClient } from 'pg';
 
 import { query } from '../config/db.js';
-import type { Modulo, PermisoEfectivo, VinculoCliente } from '../types/auth.js';
+import type { AreaResumen, Modulo, PermisoEfectivo, VinculoCliente } from '../types/auth.js';
 
 export interface UsuarioConCredencial {
   idUsuario: string;
@@ -29,6 +29,7 @@ export interface ContextoUsuario {
   idAgente: string | null;
   vinculosCliente: VinculoCliente[];
   partnersHabilitados: string[];
+  areaPredeterminada: AreaResumen | null;
 }
 
 export const usuariosRepository = {
@@ -83,11 +84,18 @@ export const usuariosRepository = {
       permisos: { modulo: Modulo; lectura: boolean; escritura: boolean }[] | null;
       id_agente: string | null;
       vinculos: VinculoCliente[] | null;
+      area_predeterminada_id: string | null;
+      area_predeterminada_nombre: string | null;
     }>(
       `WITH base AS (
-         SELECT id_usuario, email, nombre
-           FROM usuarios
-          WHERE id_usuario = $1 AND activo
+         SELECT u.id_usuario,
+                u.email,
+                u.nombre,
+                ap.id_area AS area_predeterminada_id,
+                ap.nombre  AS area_predeterminada_nombre
+           FROM usuarios u
+           LEFT JOIN areas ap ON ap.id_area = u.id_area_predeterminada AND ap.activo
+          WHERE u.id_usuario = $1 AND u.activo
        ),
        rol AS (
          SELECT array_agg(r.nombre ORDER BY r.nombre) AS roles
@@ -134,7 +142,9 @@ export const usuariosRepository = {
               r.roles,
               pe.permisos,
               a.id_agente,
-              pa.vinculos
+              pa.vinculos,
+              b.area_predeterminada_id,
+              b.area_predeterminada_nombre
          FROM base b
          CROSS JOIN rol r
          CROSS JOIN perm pe
@@ -157,6 +167,13 @@ export const usuariosRepository = {
       idAgente: fila.id_agente,
       vinculosCliente: vinculos,
       partnersHabilitados: vinculos.map((v) => v.idCliente),
+      areaPredeterminada:
+        fila.area_predeterminada_id && fila.area_predeterminada_nombre
+          ? {
+              idArea: fila.area_predeterminada_id,
+              nombre: fila.area_predeterminada_nombre,
+            }
+          : null,
     };
   },
 };
@@ -174,6 +191,8 @@ export interface UsuarioListado {
   roles: string[];
   /** Partners habilitados, para usuarios de cliente. */
   clientes: { idCliente: string; nombre: string }[];
+  /** Area predeterminada para usuarios de cliente al cargar tickets. */
+  areaPredeterminada: AreaResumen | null;
   fechaCreacion: string;
 }
 
@@ -211,6 +230,8 @@ const SELECT_USUARIO = `
               u.nombre,
               u.activo,
               (ag.id_agente IS NOT NULL) AS es_agente,
+              ap.id_area AS area_predeterminada_id,
+              ap.nombre  AS area_predeterminada_nombre,
               u.fecha_creacion,
               coalesce(
                 (SELECT array_agg(r.nombre ORDER BY r.nombre)
@@ -238,6 +259,8 @@ interface FilaUsuario {
   es_agente: boolean;
   roles: string[];
   clientes: { idCliente: string; nombre: string }[];
+  area_predeterminada_id: string | null;
+  area_predeterminada_nombre: string | null;
   fecha_creacion: Date;
 }
 
@@ -250,6 +273,10 @@ function mapearUsuario(f: FilaUsuario): UsuarioListado {
     esAgente: f.es_agente,
     roles: f.roles,
     clientes: f.clientes,
+    areaPredeterminada:
+      f.area_predeterminada_id && f.area_predeterminada_nombre
+        ? { idArea: f.area_predeterminada_id, nombre: f.area_predeterminada_nombre }
+        : null,
     fechaCreacion: f.fecha_creacion.toISOString(),
   };
 }
@@ -264,6 +291,7 @@ export const usuariosAdminRepository = {
       `SELECT count(*) OVER () AS total,${SELECT_USUARIO}
          FROM usuarios u
          LEFT JOIN agentes ag ON ag.id_usuario = u.id_usuario AND ag.activo
+         LEFT JOIN areas ap   ON ap.id_area = u.id_area_predeterminada
         WHERE ($1::text IS NULL
                OR u.nombre ILIKE $1 ESCAPE '\\'
                OR u.email  ILIKE $1 ESCAPE '\\')
@@ -322,6 +350,7 @@ export const usuariosAdminRepository = {
                  ) x) AS permisos
          FROM usuarios u
          LEFT JOIN agentes ag ON ag.id_usuario = u.id_usuario AND ag.activo
+         LEFT JOIN areas ap   ON ap.id_area = u.id_area_predeterminada
         WHERE u.id_usuario = $1`,
       [idUsuario],
     );
@@ -364,13 +393,14 @@ export const usuariosAdminRepository = {
       roles: string[];
       esAgente: boolean;
       idClientes: string[];
+      idAreaPredeterminada: string | null;
     },
   ): Promise<string> {
     const { rows } = await cliente.query<{ id_usuario: string }>(
-      `INSERT INTO usuarios (email, contrasena_hash, nombre)
-       VALUES ($1, $2, $3)
+      `INSERT INTO usuarios (email, contrasena_hash, nombre, id_area_predeterminada)
+       VALUES ($1, $2, $3, $4)
        RETURNING id_usuario`,
-      [datos.email, datos.centinela, datos.nombre],
+      [datos.email, datos.centinela, datos.nombre, datos.idAreaPredeterminada],
     );
 
     const fila = rows[0];
@@ -387,16 +417,28 @@ export const usuariosAdminRepository = {
   async actualizarDatos(
     cliente: PoolClient,
     idUsuario: string,
-    cambios: { nombre?: string | undefined; activo?: boolean | undefined },
+    cambios: {
+      nombre?: string | undefined;
+      activo?: boolean | undefined;
+      idAreaPredeterminada?: string | null | undefined;
+    },
   ): Promise<void> {
-    if (cambios.nombre === undefined && cambios.activo === undefined) return;
+    const tocaArea = cambios.idAreaPredeterminada !== undefined;
+    if (cambios.nombre === undefined && cambios.activo === undefined && !tocaArea) return;
 
     await cliente.query(
       `UPDATE usuarios
-          SET nombre = coalesce($2, nombre),
-              activo = coalesce($3, activo)
+          SET nombre                = coalesce($2, nombre),
+              activo                = coalesce($3, activo),
+              id_area_predeterminada = CASE WHEN $4::boolean THEN $5::uuid ELSE id_area_predeterminada END
         WHERE id_usuario = $1`,
-      [idUsuario, cambios.nombre ?? null, cambios.activo ?? null],
+      [
+        idUsuario,
+        cambios.nombre ?? null,
+        cambios.activo ?? null,
+        tocaArea,
+        tocaArea ? cambios.idAreaPredeterminada : null,
+      ],
     );
   },
 

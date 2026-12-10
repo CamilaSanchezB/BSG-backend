@@ -1418,32 +1418,49 @@ error de base crudo.
 
 ## Listas de precios
 
-Permiso `precios`. **Sin el detalle**: la grilla de precios por producto no
-está implementada todavía.
+Permiso `precios`: `lectura` para consultar cabecera y detalle, `escritura` para
+crear/editar listas y cargar/modificar/quitar renglones de productos.
 
-### "Copiar de…" es una DERIVACIÓN, no una copia suelta
+### Herencia y los dos tipos de precio
 
-Decisión del usuario, y condiciona toda la pantalla: una lista creada a partir
-de otra **queda relacionada con ella de forma permanente**.
+Una lista creada a partir de otra (`idListaBase`) **queda relacionada con ella
+de forma permanente** en dos planos:
 
-- Si cambian los valores de la lista base, **cambian los de la derivada**.
-- La derivada puede tener sus propias filas para los productos que
-  sobreescriba; los que no toque siguen resolviéndose desde la base.
-- `valorUm` es el **factor** que se aplica sobre los precios heredados.
+- **Renglones de productos**: un producto sin fila propia en la hija se
+  resuelve con la fila de su base (recursivo). La hija arranca vacía (no se
+  copia un snapshot al crearla) y escribe una fila propia solo cuando se
+  sobreescribe ese producto.
+- **Valor de la unidad monetaria (`valorUm`)**: `valorUm` **NO es un factor**
+  sobre los precios de la base; es el **valor de la unidad monetaria** de la
+  lista (ej. `1200` si la lista cotiza en dólares a \$1.200). `null` significa
+  que **hereda el `valorUm` de su base** (recursivo).
+
+Cada renglón tiene un `tipoPrecio`:
+
+- **`estatico`** — lleva `precio` fijo. **No lo mueve ningún cambio de
+  `valorUm`**, ni en la lista ni en la base.
+- **`unidad_monetaria`** — lleva `cantidadUm`. Su precio resuelto es
+  `round(cantidadUm * valorUmEfectivo, 2)`, calculado en SQL. Actualizar el
+  `valorUm` de la base actualiza automáticamente el precio resuelto de los
+  renglones `unidad_monetaria` propios y de las hijas que heredan el `valorUm`,
+  sin tocar los `estatico`.
+
+Clasificación y productos admitidos:
+
+- Lista de **`proveedor`** → solo acepta productos activos con `compra = true`.
+- Lista de **`cliente`** → solo acepta productos activos con `venta = true`.
 
 Consecuencias que la UI tiene que reflejar:
 
-- la ficha muestra permanentemente de qué lista deriva y con qué factor;
-- **cambiar el factor cambia todos los precios heredados de una sola vez** —
+- la ficha muestra si `valorUm` es propio o heredado (`valorUmEfectivo` y
+  `valorUmHeredadoDe`);
+- cambiar `valorUm` reprecia todos los renglones `unidad_monetaria` de esta
+  lista y de las hijas que heredan de ella (los `estatico` no cambian) —
   conviene advertirlo antes de guardar;
 - una lista que es base de otras **no se puede dar de baja** (409).
 
-`id_lista_base` sigue siendo `ON DELETE RESTRICT`, que es lo correcto para un
-vínculo permanente: borrar la base dejaría a las hijas sin de dónde resolver.
-
-**La resolución de precios en sí no existe todavía.** Lo que está es la
-estructura, para que cuando se construya la grilla no haya que inferir la
-semántica ni migrar datos.
+`id_lista_base` es `ON DELETE RESTRICT`: borrar la base dejaría a las hijas sin
+de dónde resolver.
 
 ### `GET /listas-precios`
 
@@ -1463,11 +1480,14 @@ semántica ni migrar datos.
       "idListaPrecio": "uuid",
       "codigo": "MAY2026",
       "descripcion": "Mayorista 2026",
-      "clasificacion": "cliente",      // cliente = venta, proveedor = compra
+      "clasificacion": "cliente",       // cliente = venta, proveedor = compra
       "activo": true,
-      "valorUm": 1.15,                 // factor sobre la base; null sin base
-      "cantidadProductos": 0,          // productos con precio propio en ESTA lista
-      "cantidadHijas": 0,              // listas que derivan de esta
+      "valorUm": null,                  // valor propio; null = hereda de la base
+      "valorUmEfectivo": 1200,          // el que se usa hoy (propio o heredado)
+      "valorUmHeredadoDe": { "idListaPrecio": "uuid", "codigo": "BASE" }, // o null si es propio
+      "cantidadProductos": 3,           // productos con fila propia en ESTA lista
+      "cantidadProductosResueltos": 12, // propios + heredados (sin duplicar)
+      "cantidadHijas": 0,               // listas que derivan de esta
       "listaBase": { "idListaPrecio": "uuid", "codigo": "BASE" },  // o null
       "fechaCreacion": "2026-12-07T03:00:00.000Z",
       "fechaActualizacion": "2026-12-07T03:00:00.000Z"
@@ -1477,61 +1497,64 @@ semántica ni migrar datos.
 }
 ```
 
-`valorUm` llega como **número**, no como `"1.15"`: `numeric` sale del driver
-como string y se convierte explícitamente.
+`valorUm` y `valorUmEfectivo` llegan como **número** (o `null`), no como
+string. **`cantidadHijas`** decide si la UI puede ofrecer la baja.
 
-**`cantidadHijas`** es lo que decide si la UI puede ofrecer la baja. Si es
-> 0, el `PATCH { activo: false }` va a dar 409.
+### `GET /listas-precios/:id`
+
+Devuelve **200** con la misma forma de un ítem de `GET /listas-precios`.
 
 ### `POST /listas-precios`
 
 ```jsonc
 {
-  "codigo": "MAY2026",          // 2-10, ^[A-Za-z0-9][A-Za-z0-9._-]*$, único
+  "codigo": "MAY2026",              // 2-10, ^[A-Za-z0-9][A-Za-z0-9._-]*$, único
   "descripcion": "Mayorista 2026",  // 2-60
-  "clasificacion": "cliente",   // obligatorio
-  "idListaBase": "uuid",        // opcional: de qué lista deriva
-  "valorUm": 1.15               // opcional, solo con idListaBase; default 1
+  "clasificacion": "cliente",       // obligatorio
+  "idListaBase": "uuid",            // opcional: de qué lista deriva
+  "valorUm": 1200                   // opcional (o null): valor de la unidad monetaria
 }
 ```
 
 ```jsonc
 // 201 + Location
-{ "idListaPrecio": "uuid", "productosCopiados": 0 }
+{ "idListaPrecio": "uuid" }
 ```
 
-`productosCopiados` dice cuántas filas de precio se copiaron de la base como
-punto de partida. Hoy siempre 0 porque `productos_listas_precios` está vacía.
+Si `idListaBase` está presente y `valorUm` se omite o es `null`, la hija hereda
+el `valorUm` de su base. En una lista sin base, omitir `valorUm` la crea sin
+valor de unidad monetaria (podrá llevar precios `estatico`, pero no
+`unidad_monetaria` hasta que se le cargue un `valorUm`).
 
 | situación | respuesta |
 |---|---|
 | código ya existe | **409** con el código en el `mensaje` |
 | `idListaBase` inexistente | **400** en `idListaBase` |
-| **la base es de otra clasificación** | **400** — una lista de proveedor contiene productos de compra y una de cliente productos de venta; heredar cruzado dejaría filas que el detalle no debería aceptar |
+| **la base es de otra clasificación** | **400** — una lista de proveedor contiene productos de compra y una de cliente productos de venta |
 | la base está dada de baja | **400** |
-| `valorUm` sin `idListaBase` | **400** — es el factor sobre la base, no tiene sentido suelto |
 
 ### `PATCH /listas-precios/:id`
 
-Campos: `descripcion`, `codigo`, `activo`, `valorUm`, `fechaActualizacion`.
-Al menos uno; un PATCH vacío da **400**. Devuelve **200** con la lista
-completa.
+Campos: `descripcion`, `codigo`, `activo`, `valorUm` (número o `null`),
+`fechaActualizacion`. Al menos uno; un PATCH vacío da **400**. Devuelve **200**
+con la lista completa.
+
+Mandar `"valorUm": null` en una lista derivada la hace volver a heredar el
+`valorUm` de su base.
 
 **No editables** (dan **400** `campo_no_permitido`):
 
 - **`clasificacion`** — de ella depende qué productos puede contener la
-  lista, así que cambiarla volvería incoherente el detalle ya cargado. Si
-  hace falta la otra clasificación, se crea otra lista.
+  lista, así que cambiarla volvería incoherente el detalle ya cargado.
 - **`idListaBase`** — cambiar de quién hereda reescribe en silencio todos los
-  precios que la lista resuelve. No debería ser un campo de formulario.
+  precios que la lista resuelve.
 
-`codigo` **sí** es editable: la FK de `productos_listas_precios` es por id,
-igual que en productos. El cambio queda auditado con el antes y el después.
+`codigo` **sí** es editable: la FK de `productos_listas_precios` es por id.
 
 | situación | respuesta |
 |---|---|
 | `activo: false` con hijas | **409** con la cantidad: *«La lista "BASE" es la base de 2 listas…»* |
-| `valorUm` en una lista sin base | **400** |
+| `valorUm: null` cuando quedarían renglones `unidad_monetaria` sin valor efectivo (propios o de hijas dependientes) | **409** con la cantidad de renglones afectados |
 | testigo de concurrencia viejo | **409** |
 
 ### No hay `DELETE /listas-precios/:id`
@@ -1543,7 +1566,105 @@ Dos razones del esquema:
 - `partners.id_lista_precio` es `ON DELETE RESTRICT`: una lista asignada a un
   partner devolvería un error de base crudo.
 
-La baja es lógica: `PATCH { "activo": false }`.
+La baja de una lista es lógica: `PATCH { "activo": false }`.
+
+### `GET /listas-precios/:id/productos`
+
+Devuelve el detalle **resuelto** de la lista (renglones propios + heredados de
+la cadena de bases, con `precioResuelto` ya calculado en SQL).
+
+| param | tipo | default | notas |
+|---|---|---|---|
+| `pagina` | entero ≥ 1 | 1 | |
+| `porPagina` | entero 1–200 | 50 | |
+| `busqueda` | texto 1–100 | — | sobre código **y** descripción del producto |
+| `tipoPrecio` | `estatico` \| `unidad_monetaria` | — | |
+| `soloPropios` | `true` \| `false` | — | `true` oculta heredados |
+
+```jsonc
+// 200
+{
+  "lista": {
+    "idListaPrecio": "uuid",
+    "codigo": "MAY2026",
+    "descripcion": "Mayorista 2026",
+    "clasificacion": "cliente",
+    "activo": true,
+    "valorUm": null,
+    "valorUmEfectivo": 1200,
+    "valorUmHeredadoDe": { "idListaPrecio": "uuid", "codigo": "BASE" },
+    "listaBase": { "idListaPrecio": "uuid", "codigo": "BASE" }
+  },
+  "items": [
+    {
+      "idProducto": "uuid",
+      "codigo": "ART-001",
+      "descripcion": "Servicio de soporte",
+      "productoActivo": true,
+      "unidadMedida": { "idUnidad": "uuid", "codigo": "HS", "descripcion": "Hora", "simbolo": "h" },
+      "tipoPrecio": "unidad_monetaria",  // o "estatico"
+      "precio": null,                    // número si estatico; null si unidad_monetaria
+      "cantidadUm": 2.5,                 // número si unidad_monetaria; null si estatico
+      "precioResuelto": 3000,            // round(cantidadUm * valorUmEfectivo, 2) o precio
+      "heredado": true,                  // false = fila propia de esta lista
+      "listaOrigen": { "idListaPrecio": "uuid", "codigo": "BASE" },
+      "fechaActualizacion": "2026-12-09T20:00:00.000Z"
+    }
+  ],
+  "paginacion": { "pagina": 1, "porPagina": 50, "total": 1, "totalPaginas": 1 }
+}
+```
+
+### `PUT /listas-precios/:id/productos/:idProducto`
+
+Alta o reemplazo del precio **propio** de un producto en la lista (si venía
+heredado, queda sobreescrito). Unión discriminada por `tipoPrecio`:
+
+```jsonc
+// Estático (hasta 2 decimales, >= 0)
+{ "tipoPrecio": "estatico", "precio": 15000 }
+
+// Por unidad monetaria (hasta 4 decimales, >= 0)
+{ "tipoPrecio": "unidad_monetaria", "cantidadUm": 12.5 }
+```
+
+Devuelve **200** con el renglón resuelto (`RenglonLista`).
+
+| situación | respuesta |
+|---|---|
+| lista inexistente | **404** |
+| lista dada de baja | **409** |
+| producto inexistente, dado de baja, o no coincide con la clasificación (`compra` para proveedor, `venta` para cliente) | **400** en `idProducto` |
+| `tipoPrecio: "unidad_monetaria"` y la lista no resuelve `valorUmEfectivo` | **400** en `valorUm` |
+| mandar `cantidadUm` con `estatico` o `precio` con `unidad_monetaria` | **400** `campo_no_permitido` |
+
+### `POST /listas-precios/:id/productos`
+
+Alta masiva ("traer artículos") todo-o-nada de 1 a 200 productos:
+
+```jsonc
+{
+  "items": [
+    { "idProducto": "uuid-1", "tipoPrecio": "estatico", "precio": 5000 },
+    { "idProducto": "uuid-2", "tipoPrecio": "unidad_monetaria", "cantidadUm": 3.25 }
+  ]
+}
+```
+
+Devuelve **200**: `{ "guardados": 2, "items": [ /* renglones resueltos */ ] }`.
+Aplica las mismas validaciones que el `PUT`, reportando todos los problemas con
+ruta `items.<indice>.idProducto` (incluyendo productos duplicados en la tanda).
+
+### `DELETE /listas-precios/:id/productos/:idProducto`
+
+Elimina la fila **propia** del producto en la lista.
+
+- Si la base tiene fila para ese producto, la lista **vuelve a heredarla** y la
+  respuesta devuelve `{ "renglon": { ... /* renglón heredado */ } }`.
+- Si ninguna base tiene fila para ese producto, devuelve `{ "renglon": null }`.
+- Si la lista no tiene fila propia para ese producto (ya sea porque no existe o
+  porque solo lo hereda de una base), devuelve **404**.
+- Si la lista está dada de baja, devuelve **409**.
 
 ---
 
@@ -2423,10 +2544,6 @@ Para que el frontend no los asuma disponibles:
 - **No hay tablas de stock.** `inventario` es hoy solo una marca de
   intención: no hay existencias, depósitos ni movimientos detrás. No prometas
   un stock en la pantalla.
-- **Detalle de listas de precios** (la grilla de precio por producto): no
-  implementado. Con él hay que resolver cómo se calcula el precio efectivo de
-  un producto en una lista derivada — la lista hija hereda de la base salvo en
-  los productos que sobreescriba, y `valorUm` es el factor.
 - **Coherencia partner ↔ lista**: nada impide asignarle a un partner
   `cliente` una lista de clasificación `proveedor`. Decisión del usuario de no
   validarlo por ahora; queda como deuda.

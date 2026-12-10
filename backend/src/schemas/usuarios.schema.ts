@@ -62,6 +62,8 @@ export const crearUsuarioBody = z
     esAgente: z.boolean().default(false),
     /** Partners sobre los que se habilita, para usuarios de cliente. */
     idClientes: z.array(uuidSchema).max(50).default([]),
+    /** Area predeterminada al cargar tickets (opcional, solo para usuarios de cliente). */
+    idAreaPredeterminada: uuidSchema.nullable().optional(),
   })
   .strict()
   .refine((d) => d.esAgente || d.idClientes.length > 0, {
@@ -72,6 +74,10 @@ export const crearUsuarioBody = z
   .refine((d) => !(d.esAgente && d.idClientes.length > 0), {
     message: 'un agente interno no se habilita sobre clientes',
     path: ['idClientes'],
+  })
+  .refine((d) => !(d.esAgente && d.idAreaPredeterminada != null), {
+    message: 'un agente interno no tiene area predeterminada',
+    path: ['idAreaPredeterminada'],
   });
 
 /**
@@ -91,6 +97,7 @@ export const actualizarUsuarioBody = z
     roles: z.array(nombreRol).min(1).max(20).optional(),
     esAgente: z.boolean().optional(),
     idClientes: z.array(uuidSchema).max(50).optional(),
+    idAreaPredeterminada: uuidSchema.nullable().optional(),
   })
   .strict()
   .refine(
@@ -99,7 +106,8 @@ export const actualizarUsuarioBody = z
       d.activo !== undefined ||
       d.roles !== undefined ||
       d.esAgente !== undefined ||
-      d.idClientes !== undefined,
+      d.idClientes !== undefined ||
+      d.idAreaPredeterminada !== undefined,
     { message: 'hay que enviar al menos un campo a modificar' },
   );
 

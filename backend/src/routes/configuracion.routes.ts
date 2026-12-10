@@ -21,16 +21,31 @@ import { authenticate } from '../middlewares/authenticate.js';
 import { authorize } from '../middlewares/authorize.js';
 import { validate } from '../middlewares/validate.js';
 import { configuracionComprobantesController } from '../controllers/configuracion-comprobantes.controller.js';
+import { configuracionEmpresaController } from '../controllers/configuracion-empresa.controller.js';
 import {
   actualizarSerieBody,
   actualizarTipoBody,
   serieIdParams,
   tipoParams,
 } from '../schemas/configuracion-comprobantes.schema.js';
+import { actualizarDatosEmpresaBody } from '../schemas/configuracion-empresa.schema.js';
 
 export const configuracionRouter = Router();
 
 configuracionRouter.use(authenticate);
+
+configuracionRouter.get(
+  '/empresa',
+  authorize('comprobantes', 'lectura'),
+  configuracionEmpresaController.obtener,
+);
+
+configuracionRouter.patch(
+  '/empresa',
+  authorize('comprobantes', 'escritura'),
+  validate({ body: actualizarDatosEmpresaBody }),
+  configuracionEmpresaController.actualizar,
+);
 
 configuracionRouter.get(
   '/comprobantes/tipos',

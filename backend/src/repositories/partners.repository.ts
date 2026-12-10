@@ -7,6 +7,12 @@
  */
 import { query } from '../config/db.js';
 
+export interface ListaPrecioDePartner {
+  idListaPrecio: string;
+  codigo: string;
+  descripcion: string;
+}
+
 export interface PartnerOpcion {
   /** Se llama idCliente y no idPartner a proposito: es exactamente el valor
    *  que espera `POST /tickets` en su campo `idCliente`. El campo que se
@@ -14,6 +20,8 @@ export interface PartnerOpcion {
   idCliente: string;
   nombre: string;
   codigo: string;
+  /** Lista de precios por defecto asignada al partner. */
+  listaPrecio: ListaPrecioDePartner;
 }
 
 export interface PartnerDetalle extends PartnerOpcion {
@@ -63,12 +71,19 @@ export const partnersRepository = {
       id_partner: string;
       razon_social: string;
       codigo: string;
+      id_lista_precio: string;
+      lista_codigo: string;
+      lista_descripcion: string;
     }>(
       `SELECT count(*) OVER () AS total,
               p.id_partner,
               p.razon_social,
-              p.codigo
+              p.codigo,
+              lp.id_lista_precio,
+              lp.codigo          AS lista_codigo,
+              lp.descripcion     AS lista_descripcion
          FROM partners p
+         JOIN listas_precios lp ON lp.id_lista_precio = p.id_lista_precio
         WHERE p.activo
           AND ($1::uuid[] IS NULL OR p.id_partner = ANY($1::uuid[]))
           AND p.clasificacion = $2::clasificacion_partner
@@ -86,6 +101,11 @@ export const partnersRepository = {
         idCliente: f.id_partner,
         nombre: f.razon_social,
         codigo: f.codigo,
+        listaPrecio: {
+          idListaPrecio: f.id_lista_precio,
+          codigo: f.lista_codigo,
+          descripcion: f.lista_descripcion,
+        },
       })),
     };
   },
@@ -109,6 +129,9 @@ export const partnersRepository = {
       id_partner: string;
       razon_social: string;
       codigo: string;
+      id_lista_precio: string;
+      lista_codigo: string;
+      lista_descripcion: string;
       clasificacion: string;
       tipo: string;
       activo: boolean;
@@ -126,6 +149,9 @@ export const partnersRepository = {
       `SELECT p.id_partner,
               p.razon_social,
               p.codigo,
+              lp.id_lista_precio,
+              lp.codigo              AS lista_codigo,
+              lp.descripcion         AS lista_descripcion,
               p.clasificacion::text  AS clasificacion,
               tp.descripcion         AS tipo,
               p.activo,
@@ -141,6 +167,7 @@ export const partnersRepository = {
               p.fecha_baja
          FROM partners p
          JOIN tipos_partners tp         ON tp.id_tipo_partner = p.id_tipo_partner
+         JOIN listas_precios lp         ON lp.id_lista_precio = p.id_lista_precio
          LEFT JOIN usuarios_clientes uc ON uc.id_usuario_cliente = p.id_usuario_contacto
          LEFT JOIN usuarios uc_u        ON uc_u.id_usuario = uc.id_usuario
         WHERE p.id_partner = $1
@@ -155,6 +182,11 @@ export const partnersRepository = {
       idCliente: f.id_partner,
       nombre: f.razon_social,
       codigo: f.codigo,
+      listaPrecio: {
+        idListaPrecio: f.id_lista_precio,
+        codigo: f.lista_codigo,
+        descripcion: f.lista_descripcion,
+      },
       clasificacion: f.clasificacion,
       tipo: f.tipo,
       activo: f.activo,
@@ -171,5 +203,15 @@ export const partnersRepository = {
       fechaAlta: f.fecha_alta.toISOString(),
       fechaBaja: f.fecha_baja?.toISOString() ?? null,
     };
+  },
+
+  async actualizarListaPrecio(idPartner: string, idListaPrecio: string): Promise<boolean> {
+    const { rowCount } = await query(
+      `UPDATE partners
+          SET id_lista_precio = $2
+        WHERE id_partner = $1`,
+      [idPartner, idListaPrecio],
+    );
+    return (rowCount ?? 0) > 0;
   },
 };

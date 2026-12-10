@@ -1,14 +1,31 @@
 /**
- * Servicio de listas de precios.
+ * Servicio de listas de precios (la cabecera; el detalle esta en
+ * `listas-precios-detalle.service.ts`).
  *
  * Decision del usuario sobre "Copiar de...": la lista creada a partir de otra
- * queda RELACIONADA con ella de forma permanente. Si cambian los valores de
- * la base, cambian los de la lista derivada; la derivada puede tener sus
- * propias filas para los productos que modifique.
+ * queda RELACIONADA con ella de forma permanente, y hereda en dos planos.
  *
- * Lo que eso implica y esta implementado aqui:
- *   * al crear con `idListaBase` se copia el detalle de la base como punto de
- *     partida, y el vinculo QUEDA (no es un rastro historico);
+ *   * LOS RENGLONES. Un producto sin fila propia se resuelve con la fila de
+ *     la base, recursivo. La hija arranca VACIA: no se copia el detalle, se
+ *     resuelve contra la base cada vez que se consulta. Una copia habria
+ *     congelado un snapshot y la hija no habria visto nunca un cambio de la
+ *     base en los productos que nadie toco.
+ *
+ *   * EL VALOR DE LA UNIDAD MONETARIA. `valorUm` en NULL significa "hereda el
+ *     de la base", asi que cambiar el de la base cambia los precios
+ *     `unidad_monetaria` de las hijas — y no toca los estaticos. Por eso al
+ *     crear una hija `valorUm` queda en NULL y no en 1: un 1 habria
+ *     significado "tengo mi propio valor" y la herencia que se pidio no
+ *     habria ocurrido nunca.
+ *
+ * `valorUm` NO es un factor sobre los precios de la base. Lo fue en la
+ * documentacion hasta la migracion 010, cuando el detalle no existia; es el
+ * VALOR de la unidad monetaria de la lista. De ahi sale que ahora se acepte
+ * TAMBIEN en una lista sin base: es en la raiz de la cadena donde el valor se
+ * carga, y prohibirlo ahi dejaba a las listas raiz sin poder resolver un solo
+ * precio por unidad monetaria.
+ *
+ * Lo demas que sigue valiendo:
  *   * una lista con hijas no se puede dar de baja: las dejaria sin de donde
  *     resolver sus precios;
  *   * solo se puede derivar de una lista de la MISMA clasificacion, porque
@@ -26,6 +43,7 @@ import {
   listasPreciosRepository,
   type ListaPrecio,
 } from '../repositories/listas-precios.repository.js';
+import { listasPreciosDetalleRepository } from '../repositories/listas-precios-detalle.repository.js';
 import { BadRequestError, ConflictError, NotFoundError } from '../utils/errors.js';
 import { auditar } from '../utils/audit.js';
 import type { UsuarioAutenticado } from '../types/auth.js';
@@ -74,10 +92,10 @@ export const listasPreciosService = {
       descripcion: string;
       clasificacion: 'cliente' | 'proveedor';
       idListaBase?: string | undefined;
-      valorUm?: number | undefined;
+      valorUm?: number | null | undefined;
     },
     contexto: Contexto,
-  ): Promise<{ idListaPrecio: string; productosCopiados: number }> {
+  ): Promise<{ idListaPrecio: string }> {
     if (await listasPreciosRepository.codigoTomado(entrada.codigo)) {
       throw new ConflictError(`Ya existe una lista con el codigo "${entrada.codigo}"`);
     }
@@ -117,55 +135,43 @@ export const listasPreciosService = {
       }
     }
 
-    const resultado = await withTransaction(async (cliente) => {
-      const idLista = await listasPreciosRepository.crear(cliente, {
+    const idLista = await withTransaction((cliente) =>
+      listasPreciosRepository.crear(cliente, {
         codigo: entrada.codigo,
         descripcion: entrada.descripcion,
         clasificacion: entrada.clasificacion,
         idListaBase: entrada.idListaBase ?? null,
-        /* Con base y sin factor explicito, 1.00: hereda los precios tal cual.
-           Sin base, no hay nada que multiplicar. */
-        valorUm:
-          entrada.idListaBase === undefined ? null : (entrada.valorUm ?? 1),
-      });
-
-      const copiados =
-        entrada.idListaBase === undefined
-          ? 0
-          : await listasPreciosRepository.copiarDetalle(
-              cliente,
-              entrada.idListaBase,
-              idLista,
-            );
-
-      return { idLista, copiados };
-    });
+        /* NULL y no 1: en una lista con base, NULL es "hereda el valor de la
+           unidad monetaria de la base", que es lo que se pidio. Un 1 habria
+           sido un valor propio que corta la herencia. En una lista sin base,
+           NULL es "todavia no hay valor cargado" y el detalle no va a aceptar
+           renglones por unidad monetaria hasta que lo haya. */
+        valorUm: entrada.valorUm ?? null,
+      }),
+    );
 
     auditar({
       accion: 'registro.creado',
       idUsuario: actor.idUsuario,
       entidad: 'listas_precios',
-      idEntidad: resultado.idLista,
+      idEntidad: idLista,
       resultado: 'exito',
       ip: contexto.ip,
       requestId: contexto.requestId,
       metadatos: {
         codigo: entrada.codigo,
         clasificacion: entrada.clasificacion,
-        ...(base !== null
-          ? {
-              derivaDe: base.codigo,
-              factor: entrada.valorUm ?? 1,
-              productosCopiados: resultado.copiados,
-            }
+        ...(base !== null ? { derivaDe: base.codigo } : {}),
+        /* Un valorUm propio desde el alta corta la herencia del valor de la
+           unidad monetaria: queda registrado porque despues explica por que
+           esta lista no se movio cuando se repricio la base. */
+        ...(entrada.valorUm !== undefined && entrada.valorUm !== null
+          ? { valorUmPropio: entrada.valorUm }
           : {}),
       },
     });
 
-    return {
-      idListaPrecio: resultado.idLista,
-      productosCopiados: resultado.copiados,
-    };
+    return { idListaPrecio: idLista };
   },
 
   async actualizar(
@@ -194,11 +200,30 @@ export const listasPreciosService = {
       );
     }
 
-    if (entrada.valorUm !== undefined && antes.listaBase === null) {
-      throw new BadRequestError(
-        'valorUm es el factor sobre la lista base, y esta lista no deriva de ninguna',
-        [{ campo: 'valorUm', codigo: 'invalido', problema: 'la lista no tiene base' }],
-      );
+    /* Quitar `valorUm` (ponerlo en null) es valido cuando la lista hereda de
+       una base que si resuelve un valor — ahi simplemente vuelve a heredar.
+       Pero si dejarlo en null deja a esta lista (y a las hijas que heredan de
+       ella) sin valor efectivo habiendo renglones `unidad_monetaria`, esos
+       renglones quedarian sin precio resuelto. */
+    if (entrada.valorUm === null && antes.valorUm !== null) {
+      const respaldoBase =
+        antes.listaBase === null
+          ? null
+          : (await listasPreciosDetalleRepository.resolverValorUm(antes.listaBase.idListaPrecio))
+              .valorUm;
+
+      if (respaldoBase === null) {
+        const dependientes = await listasPreciosDetalleRepository.renglonesUmQueDependenDe(
+          idLista,
+        );
+        if (dependientes > 0) {
+          const plural = dependientes === 1 ? 'renglon' : 'renglones';
+          throw new ConflictError(
+            `No se puede quitar el valor de la unidad monetaria de "${antes.codigo}": ` +
+              `hay ${dependientes} ${plural} por unidad monetaria que dependen de el.`,
+          );
+        }
+      }
     }
 
     if (entrada.codigo !== undefined && entrada.codigo !== antes.codigo) {
@@ -236,10 +261,11 @@ export const listasPreciosService = {
         ...(entrada.activo !== undefined
           ? { activoDesde: antes.activo, activoHacia: despues.activo }
           : {}),
-        /* El factor cambia los precios de TODOS los productos heredados de
-           una sola vez: es el cambio mas consecuente de esta pantalla. */
+        /* Cambiar valorUm reprecia todos los renglones unidad_monetaria de
+           esta lista y de las hijas que no tienen valor propio (no toca los
+           estaticos): es el cambio mas consecuente de esta pantalla. */
         ...(entrada.valorUm !== undefined
-          ? { factorDesde: antes.valorUm, factorHacia: despues.valorUm }
+          ? { valorUmDesde: antes.valorUm, valorUmHacia: despues.valorUm }
           : {}),
       },
     });

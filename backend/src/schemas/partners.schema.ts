@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+const uuidSchema = z.string().uuid('debe ser un UUID valido');
+
 export const listarPartnersQuery = z
   .object({
     pagina: z.coerce.number().int().positive().default(1),
@@ -17,9 +19,16 @@ export const listarPartnersQuery = z
 
 export const partnerIdParams = z
   .object({
-    id: z.string().uuid('debe ser un UUID valido'),
+    id: uuidSchema,
+  })
+  .strict();
+
+export const actualizarPartnerBody = z
+  .object({
+    idListaPrecio: uuidSchema,
   })
   .strict();
 
 export type ListarPartnersQuery = z.infer<typeof listarPartnersQuery>;
 export type PartnerIdParams = z.infer<typeof partnerIdParams>;
+export type ActualizarPartnerBody = z.infer<typeof actualizarPartnerBody>;

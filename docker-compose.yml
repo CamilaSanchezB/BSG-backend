@@ -57,6 +57,10 @@ services:
       - ./db/migraciones/007-configuracion-comprobantes.sql:/docker-entrypoint-initdb.d/05-migracion-007.sql:ro
       - ./db/migraciones/008-remito-signo-neutro.sql:/docker-entrypoint-initdb.d/06-migracion-008.sql:ro
       - ./db/migraciones/009-nombres-fce-nce.sql:/docker-entrypoint-initdb.d/07-migracion-009.sql:ro
+      - ./db/migraciones/010-detalle-listas-precios.sql:/docker-entrypoint-initdb.d/08-migracion-010.sql:ro
+      - ./db/migraciones/011-comprobantes-lista-precio.sql:/docker-entrypoint-initdb.d/09-migracion-011.sql:ro
+      - ./db/migraciones/012-datos-empresa.sql:/docker-entrypoint-initdb.d/10-migracion-012.sql:ro
+      - ./db/migraciones/013-roles-usuario-cliente.sql:/docker-entrypoint-initdb.d/11-migracion-013.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-basalto} -d basalto"]
       interval: 10s

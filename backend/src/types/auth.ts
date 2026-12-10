@@ -5,6 +5,9 @@ export type Modulo =
   | 'usuarios'
   | 'partners'
   | 'tickets'
+  /* Permite a un usuario de cliente ver TODOS los tickets de su organizacion
+     y no solo los creados por el mismo. */
+  | 'tickets_cliente'
   | 'productos'
   | 'precios'
   | 'comprobantes'
@@ -32,6 +35,11 @@ export interface PermisoEfectivo {
  * usuario de cliente no debe poder leer tickets de otro cliente ni cambiando
  * el id en la URL.
  */
+export interface AreaResumen {
+  idArea: string;
+  nombre: string;
+}
+
 export interface UsuarioAutenticado {
   idUsuario: string;
   email: string;
@@ -44,6 +52,8 @@ export interface UsuarioAutenticado {
   vinculosCliente: VinculoCliente[];
   /** Derivado de vinculosCliente; vacio = usuario interno, sin restriccion. */
   partnersHabilitados: string[];
+  /** Area predeterminada activa para usuarios de cliente al cargar tickets. */
+  areaPredeterminada?: AreaResumen | null;
 }
 
 /**

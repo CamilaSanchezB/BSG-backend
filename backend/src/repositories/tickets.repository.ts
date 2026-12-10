@@ -17,6 +17,7 @@
 import type { PoolClient } from 'pg';
 
 import { query } from '../config/db.js';
+import type { AreaResumen } from '../types/auth.js';
 
 /**
  * Permite correr una consulta dentro de una transaccion o fuera de ella.
@@ -37,6 +38,11 @@ export interface AgenteAsignado {
   nombre: string;
 }
 
+export interface SolicitanteTicket {
+  idUsuario: string;
+  nombre: string;
+}
+
 export interface TicketListado {
   idTicket: string;
   numero: string;
@@ -47,7 +53,10 @@ export interface TicketListado {
   /** Texto para mostrar. Nunca usarlo para logica: cambia sin aviso. */
   estadoDescripcion: string;
   cliente: string;
+  /** Usuario de cliente que cargo el ticket; null si lo creo un agente interno. */
+  solicitante: SolicitanteTicket | null;
   agente: AgenteAsignado | null;
+  area: AreaResumen | null;
   fechaCreacion: string;
   fechaCierre: string | null;
 }
@@ -64,6 +73,13 @@ export interface TicketDetalle extends TicketListado {
 export interface FiltroTickets {
   /** Vacio = usuario interno, ve todos los clientes. */
   partnersHabilitados: string[];
+  /**
+   * Cuando un usuario de cliente NO tiene permiso `tickets_cliente`, solo
+   * puede ver los tickets creados por sus propios vinculos `usuarios_clientes`.
+   * `null` / `undefined` = sin restriccion de autor (usuario interno o con
+   * permiso `tickets_cliente`).
+   */
+  usuariosClienteHabilitados?: string[] | null | undefined;
   estado?: string | undefined;
   idCliente?: string | undefined;
   limite: number;
@@ -74,6 +90,7 @@ export interface NuevoTicket {
   idCliente: string;
   idEstadoTicket: string;
   idUsuarioCliente: string | null;
+  idArea: string | null;
   titulo: string;
   descripcion: string;
   prioridad: string;
@@ -87,6 +104,8 @@ export interface CambiosTicket {
   prioridad?: string | undefined;
   /** Presente = se toca la asignacion. null = desasignar. */
   idAgente?: string | null | undefined;
+  /** Presente = se toca el area. null = quitar area. */
+  idArea?: string | null | undefined;
   /** Si viene, la fila solo se actualiza si no cambio desde entonces. */
   fechaActualizacionEsperada?: string | undefined;
 }
@@ -110,8 +129,12 @@ const SELECT_TICKET = `
               e.codigo          AS estado,
               e.descripcion     AS estado_descripcion,
               p.razon_social    AS cliente,
+              uc.id_usuario     AS solicitante_id_usuario,
+              uuc.nombre        AS solicitante_nombre,
               t.id_agente,
               ua.nombre         AS agente_nombre,
+              t.id_area,
+              ar.nombre         AS area_nombre,
               t.fecha_creacion,
               t.fecha_cierre`;
 
@@ -119,8 +142,11 @@ const FROM_TICKET = `
          FROM tickets t
          JOIN estados_tickets e ON e.id_estado_ticket = t.id_estado_ticket
          JOIN partners p        ON p.id_partner = t.id_cliente
+         LEFT JOIN usuarios_clientes uc ON uc.id_usuario_cliente = t.id_usuario_cliente
+         LEFT JOIN usuarios uuc         ON uuc.id_usuario = uc.id_usuario
          LEFT JOIN agentes ag   ON ag.id_agente = t.id_agente
-         LEFT JOIN usuarios ua  ON ua.id_usuario = ag.id_usuario`;
+         LEFT JOIN usuarios ua  ON ua.id_usuario = ag.id_usuario
+         LEFT JOIN areas ar     ON ar.id_area = t.id_area`;
 
 interface FilaTicket {
   id_ticket: string;
@@ -130,8 +156,12 @@ interface FilaTicket {
   estado: string;
   estado_descripcion: string;
   cliente: string;
+  solicitante_id_usuario: string | null;
+  solicitante_nombre: string | null;
   id_agente: string | null;
   agente_nombre: string | null;
+  id_area: string | null;
+  area_nombre: string | null;
   /* node-postgres convierte timestamptz a Date. Se declara asi y se
      serializa explicitamente en el mapeo, en lugar de confiar en que
      JSON.stringify lo resuelva por casualidad. */
@@ -148,10 +178,18 @@ function mapearListado(f: FilaTicket): TicketListado {
     estado: f.estado,
     estadoDescripcion: f.estado_descripcion,
     cliente: f.cliente,
+    solicitante:
+      f.solicitante_id_usuario && f.solicitante_nombre
+        ? { idUsuario: f.solicitante_id_usuario, nombre: f.solicitante_nombre }
+        : null,
     /* Solo se arma el objeto si hay agente Y se pudo resolver su nombre. */
     agente:
       f.id_agente && f.agente_nombre
         ? { idAgente: f.id_agente, nombre: f.agente_nombre }
+        : null,
+    area:
+      f.id_area && f.area_nombre
+        ? { idArea: f.id_area, nombre: f.area_nombre }
         : null,
     fechaCreacion: f.fecha_creacion.toISOString(),
     fechaCierre: f.fecha_cierre?.toISOString() ?? null,
@@ -163,17 +201,24 @@ export const ticketsRepository = {
     /* $1 = null para usuarios internos (sin restriccion de alcance);
        un array de UUID para usuarios de cliente. */
     const alcance = filtro.partnersHabilitados.length > 0 ? filtro.partnersHabilitados : null;
+    const alcanceUsuario =
+      filtro.usuariosClienteHabilitados !== undefined &&
+      filtro.usuariosClienteHabilitados !== null
+        ? filtro.usuariosClienteHabilitados
+        : null;
 
     const { rows } = await query<FilaTicket & { total: string }>(
       `SELECT count(*) OVER () AS total,${SELECT_TICKET}
        ${FROM_TICKET}
         WHERE ($1::uuid[] IS NULL OR t.id_cliente = ANY($1::uuid[]))
-          AND ($2::text IS NULL OR e.codigo = $2)
-          AND ($3::uuid IS NULL OR t.id_cliente = $3)
+          AND ($2::uuid[] IS NULL OR t.id_usuario_cliente = ANY($2::uuid[]))
+          AND ($3::text IS NULL OR e.codigo = $3)
+          AND ($4::uuid IS NULL OR t.id_cliente = $4)
         ORDER BY t.fecha_creacion DESC
-        LIMIT $4 OFFSET $5`,
+        LIMIT $5 OFFSET $6`,
       [
         alcance,
+        alcanceUsuario,
         filtro.estado ?? null,
         filtro.idCliente ?? null,
         filtro.limite,
@@ -191,8 +236,13 @@ export const ticketsRepository = {
   async obtenerPorId(
     idTicket: string,
     partnersHabilitados: string[],
+    usuariosClienteHabilitados?: string[] | null,
   ): Promise<TicketDetalle | null> {
     const alcance = partnersHabilitados.length > 0 ? partnersHabilitados : null;
+    const alcanceUsuario =
+      usuariosClienteHabilitados !== undefined && usuariosClienteHabilitados !== null
+        ? usuariosClienteHabilitados
+        : null;
 
     const { rows } = await query<
       FilaTicket & {
@@ -214,8 +264,9 @@ export const ticketsRepository = {
               date_trunc('milliseconds', t.fecha_actualizacion) AS fecha_actualizacion
        ${FROM_TICKET}
         WHERE t.id_ticket = $1
-          AND ($2::uuid[] IS NULL OR t.id_cliente = ANY($2::uuid[]))`,
-      [idTicket, alcance],
+          AND ($2::uuid[] IS NULL OR t.id_cliente = ANY($2::uuid[]))
+          AND ($3::uuid[] IS NULL OR t.id_usuario_cliente = ANY($3::uuid[]))`,
+      [idTicket, alcance, alcanceUsuario],
     );
 
     const f = rows[0];
@@ -236,13 +287,14 @@ export const ticketsRepository = {
   ): Promise<{ idTicket: string; numero: string }> {
     const { rows } = await ejecutar(cliente)<{ id_ticket: string; numero: string }>(
       `INSERT INTO tickets
-              (id_cliente, id_estado_ticket, id_usuario_cliente, titulo, descripcion, prioridad)
-       VALUES ($1, $2, $3, $4, $5, $6::prioridad_ticket)
+              (id_cliente, id_estado_ticket, id_usuario_cliente, id_area, titulo, descripcion, prioridad)
+       VALUES ($1, $2, $3, $4, $5, $6, $7::prioridad_ticket)
        RETURNING id_ticket, numero::text AS numero`,
       [
         datos.idCliente,
         datos.idEstadoTicket,
         datos.idUsuarioCliente,
+        datos.idArea,
         datos.titulo,
         datos.descripcion,
         datos.prioridad,
@@ -268,12 +320,14 @@ export const ticketsRepository = {
    */
   async actualizar(idTicket: string, cambios: CambiosTicket): Promise<boolean> {
     const tocaAgente = cambios.idAgente !== undefined;
+    const tocaArea = cambios.idArea !== undefined;
 
     const { rowCount } = await query(
       `UPDATE tickets t
           SET id_estado_ticket = coalesce($2::uuid, t.id_estado_ticket),
               prioridad        = coalesce($3::prioridad_ticket, t.prioridad),
               id_agente        = CASE WHEN $4::boolean THEN $5::uuid ELSE t.id_agente END,
+              id_area          = CASE WHEN $8::boolean THEN $9::uuid ELSE t.id_area END,
               fecha_cierre     = CASE
                                    WHEN $2::uuid IS NULL     THEN t.fecha_cierre
                                    WHEN $6::boolean           THEN coalesce(t.fecha_cierre, now())
@@ -291,6 +345,8 @@ export const ticketsRepository = {
         tocaAgente ? cambios.idAgente : null,
         cambios.estadoEsFinal ?? false,
         cambios.fechaActualizacionEsperada ?? null,
+        tocaArea,
+        tocaArea ? cambios.idArea : null,
       ],
     );
 

@@ -256,10 +256,17 @@ export const archivosService = {
     idArchivo: string,
     contexto: Contexto,
   ): Promise<{ nombre: string; mimeType: string; tamanoBytes: number; flujo: Readable }> {
+    const usuariosClienteHabilitados =
+      usuario.partnersHabilitados.length === 0 ||
+      usuario.permisos.some((p) => p.modulo === 'tickets_cliente' && p.lectura)
+        ? null
+        : usuario.vinculosCliente.map((v) => v.idUsuarioCliente);
+
     const archivo = await archivosRepository.paraDescarga(
       idArchivo,
       usuario.partnersHabilitados,
       usuario.idAgente !== null,
+      usuariosClienteHabilitados,
     );
 
     if (!archivo) throw new NotFoundError('Archivo no encontrado');

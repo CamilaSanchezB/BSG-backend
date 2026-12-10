@@ -104,6 +104,12 @@ export interface ArchivoDeComprobante {
   tamanoBytes: number | null;
 }
 
+export interface ListaPrecioDeComprobante {
+  idListaPrecio: string;
+  codigo: string;
+  descripcion: string;
+}
+
 export interface Comprobante {
   idComprobante: string;
   tipo: string;
@@ -123,6 +129,7 @@ export interface Comprobante {
   total: number;
   /** Una cabecera sin renglones es un error de carga; se ve desde el listado. */
   cantidadRenglones: number;
+  listaPrecio: ListaPrecioDeComprobante | null;
   archivo: ArchivoDeComprobante | null;
   fechaCreacion: string;
   fechaActualizacion: string;
@@ -214,6 +221,9 @@ interface FilaComprobante {
   porcentaje_dto: string;
   total: string;
   cantidad_renglones: string;
+  id_lista_precio: string | null;
+  lista_codigo: string | null;
+  lista_descripcion: string | null;
   id_archivo: string | null;
   archivo_nombre: string | null;
   archivo_mime_type: string | null;
@@ -251,6 +261,9 @@ const SELECT_COMPROBANTE = `
               c.total_sin_iva, c.total_iva, c.porcentaje_dto, c.total,
               (SELECT count(*) FROM detalle_comprobantes dc
                 WHERE dc.id_comprobante = c.id_comprobante) AS cantidad_renglones,
+              lp.id_lista_precio,
+              lp.codigo     AS lista_codigo,
+              lp.descripcion AS lista_descripcion,
               a.id_archivo,
               a.nombre      AS archivo_nombre,
               a.mime_type   AS archivo_mime_type,
@@ -261,6 +274,7 @@ const SELECT_COMPROBANTE = `
 const FROM_COMPROBANTE = `
          FROM comprobantes c
          JOIN partners p        ON p.id_partner = c.id_partner
+         LEFT JOIN listas_precios lp ON lp.id_lista_precio = c.id_lista_precio
          LEFT JOIN archivos a   ON a.id_archivo = c.id_archivo
          LEFT JOIN tipos_comprobantes tc ON tc.tipo = c.tipo`;
 
@@ -286,6 +300,14 @@ function mapear(f: FilaComprobante): Comprobante {
     porcentajeDto: Number(f.porcentaje_dto),
     total: Number(f.total),
     cantidadRenglones: Number(f.cantidad_renglones),
+    listaPrecio:
+      f.id_lista_precio && f.lista_codigo && f.lista_descripcion
+        ? {
+            idListaPrecio: f.id_lista_precio,
+            codigo: f.lista_codigo,
+            descripcion: f.lista_descripcion,
+          }
+        : null,
     archivo:
       f.id_archivo && f.archivo_nombre
         ? {
@@ -642,6 +664,7 @@ export const comprobantesRepository = {
     datos: {
       idPartner: string;
       idArchivo: string | null;
+      idListaPrecio: string | null;
       tipo: string;
       letra: string;
       puntoVenta: string;
@@ -653,7 +676,7 @@ export const comprobantesRepository = {
   ): Promise<string> {
     const { rows } = await cliente.query<{ id_comprobante: string }>(
       `WITH renglon AS (
-         SELECT * FROM unnest($9::numeric[], $10::numeric[], $11::numeric[])
+         SELECT * FROM unnest($10::numeric[], $11::numeric[], $12::numeric[])
                   AS r(importe_lista, dto_linea, alicuota)
        ),
        por_alicuota AS (
@@ -664,17 +687,17 @@ export const comprobantesRepository = {
        ),
        base AS (
          SELECT alicuota,
-                round(neto * (100 - $8::numeric) / 100, 2) AS base
+                round(neto * (100 - $9::numeric) / 100, 2) AS base
            FROM por_alicuota
        )
        INSERT INTO comprobantes
-              (id_partner, id_archivo, tipo, letra, punto_venta, numero,
+              (id_partner, id_archivo, id_lista_precio, tipo, letra, punto_venta, numero,
                fecha_emision, porcentaje_dto, total_sin_iva, total_iva)
-       SELECT $1::uuid, $2::uuid,
-              $3::tipo_comprobante, $4::letra_comprobante,
-              lpad($5::text, 5, '0'), lpad($6::text, 8, '0'),
-              coalesce($7::date, CURRENT_DATE),
-              $8::numeric,
+       SELECT $1::uuid, $2::uuid, $3::uuid,
+              $4::tipo_comprobante, $5::letra_comprobante,
+              lpad($6::text, 5, '0'), lpad($7::text, 8, '0'),
+              coalesce($8::date, CURRENT_DATE),
+              $9::numeric,
               coalesce(sum(base), 0),
               coalesce(sum(round(base * alicuota / 100, 2)), 0)
          FROM base
@@ -682,6 +705,7 @@ export const comprobantesRepository = {
       [
         datos.idPartner,
         datos.idArchivo,
+        datos.idListaPrecio,
         datos.tipo,
         datos.letra,
         datos.puntoVenta,

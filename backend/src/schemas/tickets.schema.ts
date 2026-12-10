@@ -48,6 +48,10 @@ export const crearTicketBody = z
     /* Solo lo usan los agentes internos; el servicio lo ignora o lo rechaza
        para un usuario de cliente. */
     idCliente: uuidSchema.optional(),
+    /* Area opcional del ticket. Si un usuario de cliente omite la clave, el
+       servicio toma su area predeterminada (si tiene); si manda null, queda
+       sin area; si manda otro UUID, usa esa area. */
+    idArea: uuidSchema.nullable().optional(),
     /* Archivos ya subidos a /archivos, que se vinculan a este ticket. */
     idArchivos: idArchivosSchema,
   })
@@ -71,6 +75,7 @@ export const actualizarTicketBody = z
     estado: codigoEstado.optional(),
     prioridad: prioridadSchema.optional(),
     idAgente: uuidSchema.nullable().optional(),
+    idArea: uuidSchema.nullable().optional(),
     fechaActualizacion: z
       .string()
       .datetime({ offset: true, message: 'debe ser una fecha ISO-8601 con zona' })
@@ -79,8 +84,11 @@ export const actualizarTicketBody = z
   .strict()
   .refine(
     (d) =>
-      d.estado !== undefined || d.prioridad !== undefined || d.idAgente !== undefined,
-    { message: 'hay que enviar al menos uno de: estado, prioridad, idAgente' },
+      d.estado !== undefined ||
+      d.prioridad !== undefined ||
+      d.idAgente !== undefined ||
+      d.idArea !== undefined,
+    { message: 'hay que enviar al menos uno de: estado, prioridad, idAgente, idArea' },
   );
 
 export const listarDetallesQuery = z

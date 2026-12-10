@@ -175,8 +175,13 @@ export const archivosRepository = {
     idArchivo: string,
     partnersHabilitados: string[],
     esAgente: boolean,
+    usuariosClienteHabilitados?: string[] | null,
   ): Promise<ArchivoParaDescarga | null> {
     const alcance = partnersHabilitados.length > 0 ? partnersHabilitados : null;
+    const alcanceUsuario =
+      usuariosClienteHabilitados !== undefined && usuariosClienteHabilitados !== null
+        ? usuariosClienteHabilitados
+        : null;
 
     const { rows } = await query<{
       id_archivo: string;
@@ -196,6 +201,7 @@ export const archivosRepository = {
                 JOIN tickets t ON t.id_ticket = coalesce(adt.id_ticket, d.id_ticket)
                WHERE adt.id_archivo = a.id_archivo
                  AND ($2::uuid[] IS NULL OR t.id_cliente = ANY($2::uuid[]))
+                 AND ($4::uuid[] IS NULL OR t.id_usuario_cliente = ANY($4::uuid[]))
                  AND ($3::boolean OR adt.id_detalle_ticket IS NULL OR d.visibilidad)
             )
             OR EXISTS (
@@ -206,7 +212,7 @@ export const archivosRepository = {
             )
           )
         LIMIT 1`,
-      [idArchivo, alcance, esAgente],
+      [idArchivo, alcance, esAgente, alcanceUsuario],
     );
 
     const f = rows[0];
