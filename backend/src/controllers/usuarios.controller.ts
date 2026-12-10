@@ -8,6 +8,7 @@ import type {
   CanjearInvitacionBody,
   CrearUsuarioBody,
   ListarUsuariosQuery,
+  RestablecerContrasenaBody,
   TokenParams,
   UsuarioIdParams,
 } from '../schemas/usuarios.schema.js';
@@ -55,6 +56,7 @@ export const usuariosController = {
         esAgente: body.esAgente,
         idClientes: body.idClientes,
         idAreaPredeterminada: body.idAreaPredeterminada,
+        contrasena: body.contrasena,
       },
       { ip: req.ip, requestId: req.requestId },
     );
@@ -86,12 +88,38 @@ export const usuariosController = {
   reenviarInvitacion: (async (req, res: Response) => {
     const { id } = req.params as unknown as UsuarioIdParams;
 
-    const invitacion = await usuariosService.reenviarInvitacion(actorDe(req), id, {
+    const resultado = await usuariosService.reenviarInvitacion(actorDe(req), id, {
       ip: req.ip,
       requestId: req.requestId,
     });
 
-    res.status(201).json({ invitacion });
+    res.status(201).json(resultado);
+  }) satisfies RequestHandler as RequestHandler,
+
+  restablecerContrasena: (async (req, res: Response) => {
+    const { id } = req.params as unknown as UsuarioIdParams;
+    const body = req.body as RestablecerContrasenaBody;
+
+    const resultado = await usuariosService.restablecerContrasena(
+      actorDe(req),
+      id,
+      { modo: body.modo, contrasena: body.contrasena },
+      { ip: req.ip, requestId: req.requestId },
+    );
+
+    res.status(200).json(resultado);
+  }) satisfies RequestHandler as RequestHandler,
+
+  verContrasena: (async (req, res: Response) => {
+    const { id } = req.params as unknown as UsuarioIdParams;
+
+    const resultado = await usuariosService.verContrasena(actorDe(req), id, {
+      ip: req.ip,
+      requestId: req.requestId,
+    });
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).json(resultado);
   }) satisfies RequestHandler as RequestHandler,
 
   // --- Publico: no hay sesion todavia -------------------------------------

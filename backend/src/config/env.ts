@@ -16,6 +16,9 @@ const booleanish = z
   .enum(['true', 'false', '1', '0'])
   .transform((v) => v === 'true' || v === '1');
 
+const emptyToUndefined = (v: unknown) =>
+  typeof v === 'string' && v.trim() === '' ? undefined : v;
+
 const baseSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().positive().default(4000),
@@ -76,6 +79,24 @@ const baseSchema = z.object({
      mas que el tiempo razonable para que alguien lo use (A.5.17). Si vence,
      el administrador reenvia la invitacion. */
   INVITACION_HORAS_VALIDEZ: z.coerce.number().int().positive().max(336).default(72),
+
+  /* Clave dedicada para cifrar copias reversibles de contrasenas visibles
+     unicamente por el rol superusuario (AES-256-GCM). Si no se configura, se
+     deriva una clave dedicada desde JWT_SECRET mediante HKDF/SHA-256. */
+  PASSWORD_ENCRYPTION_KEY: z.preprocess(
+    emptyToUndefined,
+    z.string().min(32, 'PASSWORD_ENCRYPTION_KEY debe tener al menos 32 caracteres').optional(),
+  ),
+
+  /* --- Correo SMTP (invitaciones y restablecimientos) ------------------- */
+  /* URL base del panel frontend para armar los enlaces enviados por correo. */
+  FRONTEND_URL: z.string().url().default('http://localhost:3000'),
+  SMTP_HOST: z.preprocess(emptyToUndefined, z.string().trim().min(1).optional()),
+  SMTP_PORT: z.coerce.number().int().positive().default(587),
+  SMTP_SECURE: booleanish.default('false'),
+  SMTP_USER: z.preprocess(emptyToUndefined, z.string().trim().min(1).optional()),
+  SMTP_PASS: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+  SMTP_FROM: z.string().trim().min(1).default('BASALTO <no-reply@basalto.local>'),
 
   /* --- Archivos adjuntos (A.8.7 / A.8.12) ------------------------------- */
   /* Raiz del almacenamiento. Tiene que estar FUERA del repositorio y fuera de

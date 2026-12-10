@@ -22,7 +22,9 @@ import {
 import { invitacionesRepository } from '../repositories/invitaciones.repository.js';
 import { areasService } from './areas.service.js';
 import { authService, CENTINELA_SIN_CREDENCIAL } from './auth.service.js';
+import { correoService } from './correo.service.js';
 import { env } from '../config/env.js';
+import { cifrarContrasena, descifrarContrasena } from '../utils/cifrado-contrasena.js';
 import {
   BadRequestError,
   ConflictError,
@@ -36,6 +38,9 @@ import type { UsuarioAutenticado } from '../types/auth.js';
 /** El rol que concede administracion de usuarios. */
 const MODULO_USUARIOS = 'usuarios';
 
+/** Rol privilegiado con acceso exclusivo a la visualizacion de contrasenas. */
+export const ROL_SUPERUSUARIO = 'superusuario';
+
 export interface Invitacion {
   /** El token en claro. Se devuelve UNA sola vez y no se guarda. */
   token: string;
@@ -46,7 +51,20 @@ export interface Invitacion {
 
 export interface UsuarioCreado {
   idUsuario: string;
-  invitacion: Invitacion;
+  invitacion: Invitacion | null;
+  correoEnviado: boolean;
+}
+
+export interface ResultadoRestablecimiento {
+  modo: 'invitacion' | 'manual';
+  invitacion: Invitacion | null;
+  correoEnviado: boolean;
+}
+
+export interface ContrasenaUsuarioRespuesta {
+  disponible: boolean;
+  contrasena: string | null;
+  motivo?: string;
 }
 
 export interface UsuarioDetalleConInvitacion extends UsuarioDetalle {
@@ -114,11 +132,12 @@ export const usuariosService = {
   },
 
   /**
-   * Alta sin credencial.
+   * Alta de usuario.
    *
-   * El usuario queda con un centinela en `contrasena_hash` y se emite una
-   * invitacion de un solo uso. El token en claro viaja UNA vez, en esta
-   * respuesta: no se guarda ni se vuelve a mostrar.
+   * Por defecto (sin `contrasena`) crea la cuenta con un centinela, emite una
+   * invitacion de un solo uso y la envia por correo si SMTP esta configurado.
+   * Si se recibe `contrasena`, la cuenta queda lista con clave manual y no se
+   * envia ningun correo ni se crea invitacion.
    */
   async crear(
     actor: UsuarioAutenticado,
@@ -129,6 +148,7 @@ export const usuariosService = {
       esAgente: boolean;
       idClientes: string[];
       idAreaPredeterminada?: string | null | undefined;
+      contrasena?: string | undefined;
     },
     contexto: Contexto,
   ): Promise<UsuarioCreado> {
@@ -137,6 +157,7 @@ export const usuariosService = {
     }
 
     await this.validarRoles(entrada.roles);
+    this.validarAsignacionSuperusuario(actor, [], entrada.roles);
     await this.validarClientes(entrada.idClientes);
 
     const idAreaPredeterminada = entrada.idAreaPredeterminada ?? null;
@@ -145,6 +166,47 @@ export const usuariosService = {
         throw new BadRequestError('Un agente interno no tiene area predeterminada');
       }
       await areasService.validarActiva(idAreaPredeterminada, 'idAreaPredeterminada');
+    }
+
+    if (entrada.contrasena !== undefined) {
+      const contrasenaHash = await authService.hashearContrasena(entrada.contrasena);
+      const contrasenaCifrada = cifrarContrasena(entrada.contrasena);
+
+      const idUsuario = await withTransaction((cliente) =>
+        usuariosAdminRepository.crear(cliente, {
+          email: entrada.email,
+          nombre: entrada.nombre,
+          contrasenaHash,
+          contrasenaCifrada,
+          roles: entrada.roles,
+          esAgente: entrada.esAgente,
+          idClientes: entrada.idClientes,
+          idAreaPredeterminada,
+        }),
+      );
+
+      auditar({
+        accion: 'usuario.creado',
+        idUsuario: actor.idUsuario,
+        entidad: 'usuarios',
+        idEntidad: idUsuario,
+        resultado: 'exito',
+        ip: contexto.ip,
+        requestId: contexto.requestId,
+        metadatos: {
+          email: entrada.email,
+          roles: entrada.roles,
+          esAgente: entrada.esAgente,
+          clientes: entrada.idClientes.length,
+          modoCredencial: 'manual',
+        },
+      });
+
+      return {
+        idUsuario,
+        invitacion: null,
+        correoEnviado: false,
+      };
     }
 
     const { token, tokenHash } = nuevoToken();
@@ -156,7 +218,8 @@ export const usuariosService = {
       const idUsuario = await usuariosAdminRepository.crear(cliente, {
         email: entrada.email,
         nombre: entrada.nombre,
-        centinela: CENTINELA_SIN_CREDENCIAL,
+        contrasenaHash: CENTINELA_SIN_CREDENCIAL,
+        contrasenaCifrada: null,
         roles: entrada.roles,
         esAgente: entrada.esAgente,
         idClientes: entrada.idClientes,
@@ -171,6 +234,15 @@ export const usuariosService = {
       });
 
       return { idUsuario, fechaExpiracion: invitacion.fechaExpiracion };
+    });
+
+    const rutaCanje = `/definir-contrasena?token=${encodeURIComponent(token)}`;
+    const envio = await correoService.enviarInvitacion({
+      para: entrada.email,
+      nombre: entrada.nombre,
+      rutaCanje,
+      fechaExpiracion: resultado.fechaExpiracion,
+      esRestablecimiento: false,
     });
 
     auditar({
@@ -188,6 +260,8 @@ export const usuariosService = {
         roles: entrada.roles,
         esAgente: entrada.esAgente,
         clientes: entrada.idClientes.length,
+        modoCredencial: 'invitacion',
+        correoEnviado: envio.enviado,
       },
     });
 
@@ -196,8 +270,9 @@ export const usuariosService = {
       invitacion: {
         token,
         fechaExpiracion: resultado.fechaExpiracion,
-        rutaCanje: `/definir-contrasena?token=${encodeURIComponent(token)}`,
+        rutaCanje,
       },
+      correoEnviado: envio.enviado,
     };
   },
 
@@ -206,17 +281,13 @@ export const usuariosService = {
     actor: UsuarioAutenticado,
     idUsuario: string,
     contexto: Contexto,
-  ): Promise<Invitacion> {
+  ): Promise<{ invitacion: Invitacion; correoEnviado: boolean }> {
     const usuario = await usuariosAdminRepository.obtenerPorId(idUsuario);
     if (!usuario) throw new NotFoundError('Usuario no encontrado');
 
-    const estado = await invitacionesRepository.estadoDe(idUsuario);
-    if (estado.fechaUso !== null) {
-      /* Ya definio su contrasena: reenviar una invitacion seria un camino
-         para tomar una cuenta activa sin conocer su clave. Para eso tiene
-         que haber un restablecimiento de contrasena, que es otra cosa. */
+    if (usuario.tieneContrasena) {
       throw new ConflictError(
-        'El usuario ya definio su contrasena; esto no sirve para restablecerla',
+        'El usuario ya definio su contrasena; usa el restablecimiento de contrasena',
       );
     }
 
@@ -231,6 +302,15 @@ export const usuariosService = {
       }),
     );
 
+    const rutaCanje = `/definir-contrasena?token=${encodeURIComponent(token)}`;
+    const envio = await correoService.enviarInvitacion({
+      para: usuario.email,
+      nombre: usuario.nombre,
+      rutaCanje,
+      fechaExpiracion: invitacion.fechaExpiracion,
+      esRestablecimiento: false,
+    });
+
     auditar({
       accion: 'password.reseteada',
       idUsuario: actor.idUsuario,
@@ -239,13 +319,177 @@ export const usuariosService = {
       resultado: 'exito',
       ip: contexto.ip,
       requestId: contexto.requestId,
-      metadatos: { motivo: 'reenvio de invitacion', email: usuario.email },
+      metadatos: {
+        motivo: 'reenvio de invitacion',
+        email: usuario.email,
+        correoEnviado: envio.enviado,
+      },
     });
 
     return {
-      token,
+      invitacion: {
+        token,
+        fechaExpiracion: invitacion.fechaExpiracion,
+        rutaCanje,
+      },
+      correoEnviado: envio.enviado,
+    };
+  },
+
+  /**
+   * Restablece la contrasena de un usuario:
+   * - `modo: 'manual'`: define la nueva contrasena directamente sin enviar correo.
+   * - `modo: 'invitacion'`: genera un enlace de un solo uso y lo envia por correo (si SMTP esta configurado).
+   */
+  async restablecerContrasena(
+    actor: UsuarioAutenticado,
+    idUsuario: string,
+    entrada: { modo: 'invitacion' | 'manual'; contrasena?: string | undefined },
+    contexto: Contexto,
+  ): Promise<ResultadoRestablecimiento> {
+    const usuario = await usuariosAdminRepository.obtenerPorId(idUsuario);
+    if (!usuario) throw new NotFoundError('Usuario no encontrado');
+
+    if (entrada.modo === 'manual') {
+      if (!entrada.contrasena) {
+        throw new BadRequestError('Debe indicar la nueva contrasena');
+      }
+
+      const contrasenaHash = await authService.hashearContrasena(entrada.contrasena);
+      const contrasenaCifrada = cifrarContrasena(entrada.contrasena);
+
+      await withTransaction(async (cliente) => {
+        await usuariosAdminRepository.actualizarContrasena(cliente, idUsuario, {
+          contrasenaHash,
+          contrasenaCifrada,
+        });
+        await invitacionesRepository.invalidarPendientes(cliente, idUsuario);
+      });
+
+      auditar({
+        accion: 'password.reseteada',
+        idUsuario: actor.idUsuario,
+        entidad: 'usuarios',
+        idEntidad: idUsuario,
+        resultado: 'exito',
+        ip: contexto.ip,
+        requestId: contexto.requestId,
+        metadatos: { motivo: 'restablecimiento manual', email: usuario.email },
+      });
+
+      return {
+        modo: 'manual',
+        invitacion: null,
+        correoEnviado: false,
+      };
+    }
+
+    const { token, tokenHash } = nuevoToken();
+
+    const invitacion = await withTransaction((cliente) =>
+      invitacionesRepository.crear(cliente, {
+        idUsuario,
+        tokenHash,
+        horasValidez: env.INVITACION_HORAS_VALIDEZ,
+        idEmisor: actor.idUsuario,
+      }),
+    );
+
+    const rutaCanje = `/definir-contrasena?token=${encodeURIComponent(token)}`;
+    const envio = await correoService.enviarInvitacion({
+      para: usuario.email,
+      nombre: usuario.nombre,
+      rutaCanje,
       fechaExpiracion: invitacion.fechaExpiracion,
-      rutaCanje: `/definir-contrasena?token=${encodeURIComponent(token)}`,
+      esRestablecimiento: true,
+    });
+
+    auditar({
+      accion: 'password.reseteada',
+      idUsuario: actor.idUsuario,
+      entidad: 'usuarios',
+      idEntidad: idUsuario,
+      resultado: 'exito',
+      ip: contexto.ip,
+      requestId: contexto.requestId,
+      metadatos: {
+        motivo: 'enlace de restablecimiento',
+        email: usuario.email,
+        correoEnviado: envio.enviado,
+      },
+    });
+
+    return {
+      modo: 'invitacion',
+      invitacion: {
+        token,
+        fechaExpiracion: invitacion.fechaExpiracion,
+        rutaCanje,
+      },
+      correoEnviado: envio.enviado,
+    };
+  },
+
+  /**
+   * Devuelve la contrasena descifrada de un usuario.
+   * Operacion reservada exclusivamente al rol `superusuario` y siempre auditada.
+   */
+  async verContrasena(
+    actor: UsuarioAutenticado,
+    idUsuario: string,
+    contexto: Contexto,
+  ): Promise<ContrasenaUsuarioRespuesta> {
+    if (!actor.roles.includes(ROL_SUPERUSUARIO)) {
+      auditar({
+        accion: 'permiso.denegado',
+        idUsuario: actor.idUsuario,
+        entidad: 'usuarios',
+        idEntidad: idUsuario,
+        resultado: 'fallo',
+        ip: contexto.ip,
+        requestId: contexto.requestId,
+        metadatos: { motivo: 'intento de visualizar contrasena sin rol superusuario' },
+      });
+      throw new ForbiddenError('Solo un superusuario puede visualizar contrasenas');
+    }
+
+    const registro = await usuariosAdminRepository.obtenerContrasenaCifrada(idUsuario);
+    if (!registro) throw new NotFoundError('Usuario no encontrado');
+
+    auditar({
+      accion: 'password.visualizada',
+      idUsuario: actor.idUsuario,
+      entidad: 'usuarios',
+      idEntidad: idUsuario,
+      resultado: 'exito',
+      ip: contexto.ip,
+      requestId: contexto.requestId,
+      metadatos: {
+        email: registro.email,
+        disponible: Boolean(registro.contrasenaCifrada),
+      },
+    });
+
+    if (!registro.tieneContrasena) {
+      return {
+        disponible: false,
+        contrasena: null,
+        motivo: 'El usuario todavia no definio su contrasena.',
+      };
+    }
+
+    if (!registro.contrasenaCifrada) {
+      return {
+        disponible: false,
+        contrasena: null,
+        motivo:
+          'Esta contrasena se definio antes de habilitar la visualizacion. Restablecela para poder verla.',
+      };
+    }
+
+    return {
+      disponible: true,
+      contrasena: descifrarContrasena(registro.contrasenaCifrada),
     };
   },
 
@@ -281,6 +525,7 @@ export const usuariosService = {
 
     if (entrada.roles !== undefined) {
       await this.validarRoles(entrada.roles);
+      this.validarAsignacionSuperusuario(actor, antes.roles, entrada.roles);
     }
 
     if (esSiMismo && entrada.roles !== undefined) {
@@ -413,12 +658,14 @@ export const usuariosService = {
     }
 
     const contrasenaHash = await authService.hashearContrasena(contrasena);
+    const contrasenaCifrada = cifrarContrasena(contrasena);
 
     const canjeada = await withTransaction((cliente) =>
       invitacionesRepository.canjear(cliente, {
         idInvitacion: invitacion.idInvitacion,
         idUsuario: invitacion.idUsuario,
         contrasenaHash,
+        contrasenaCifrada,
       }),
     );
 
@@ -440,6 +687,19 @@ export const usuariosService = {
   },
 
   // -------------------------------------------------------------------------
+
+  /** Solo un superusuario puede asignar o quitar el rol superusuario. */
+  validarAsignacionSuperusuario(
+    actor: UsuarioAutenticado,
+    rolesAntes: string[],
+    rolesDespues: string[],
+  ): void {
+    const tenia = rolesAntes.includes(ROL_SUPERUSUARIO);
+    const tendra = rolesDespues.includes(ROL_SUPERUSUARIO);
+    if (tenia !== tendra && !actor.roles.includes(ROL_SUPERUSUARIO)) {
+      throw new ForbiddenError('Solo un superusuario puede asignar o quitar el rol superusuario');
+    }
+  },
 
   /**
    * Los roles indicados tienen que existir en el catalogo.

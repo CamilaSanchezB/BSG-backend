@@ -22,6 +22,7 @@ export type AccionAuditada =
   | 'logout'
   | 'password.cambiada'
   | 'password.reseteada'
+  | 'password.visualizada'
   | 'permiso.denegado'
   | 'usuario.creado'
   | 'usuario.desactivado'

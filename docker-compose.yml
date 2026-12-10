@@ -61,6 +61,8 @@ services:
       - ./db/migraciones/011-comprobantes-lista-precio.sql:/docker-entrypoint-initdb.d/09-migracion-011.sql:ro
       - ./db/migraciones/012-datos-empresa.sql:/docker-entrypoint-initdb.d/10-migracion-012.sql:ro
       - ./db/migraciones/013-roles-usuario-cliente.sql:/docker-entrypoint-initdb.d/11-migracion-013.sql:ro
+      - ./db/migraciones/014-areas-tickets.sql:/docker-entrypoint-initdb.d/12-migracion-014.sql:ro
+      - ./db/migraciones/015-contrasenas-y-superusuario.sql:/docker-entrypoint-initdb.d/13-migracion-015.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-basalto} -d basalto"]
       interval: 10s
@@ -124,6 +126,14 @@ services:
       JWT_ACCESS_TTL: ${JWT_ACCESS_TTL:-15m}
       JWT_REFRESH_TTL: ${JWT_REFRESH_TTL:-7d}
       SESSION_IDLE_TIMEOUT_MIN: 30
+      PASSWORD_ENCRYPTION_KEY: ${PASSWORD_ENCRYPTION_KEY:-}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_FROM: ${SMTP_FROM:-BASALTO <no-reply@basalto.local>}
 
       RATE_LIMIT_WINDOW_MIN: 15
       RATE_LIMIT_MAX: 300

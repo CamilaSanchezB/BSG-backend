@@ -46,6 +46,7 @@ ON CONFLICT (id_modulo, nombre) DO NOTHING;
 -- Roles
 -- ---------------------------------------------------------------------
 INSERT INTO roles (nombre, descripcion) VALUES
+  ('superusuario',    'Acceso total al sistema y visualizacion de contrasenas'),
   ('administrador',   'Acceso total al sistema'),
   ('agente',          'Atiende tickets y gestiona su cartera de clientes'),
   ('administrativo',  'Partners, productos, precios y comprobantes'),
@@ -53,12 +54,12 @@ INSERT INTO roles (nombre, descripcion) VALUES
 ON CONFLICT (nombre) DO NOTHING;
 
 
--- Administrador: lectura y escritura en todo.
+-- Superusuario y Administrador: lectura y escritura en todo.
 INSERT INTO roles_permisos (id_rol, id_permiso, lectura, escritura)
 SELECT r.id_rol, p.id_permiso, true, true
 FROM roles r
 CROSS JOIN permisos p
-WHERE r.nombre = 'administrador'
+WHERE r.nombre IN ('superusuario', 'administrador')
 ON CONFLICT (id_rol, id_permiso) DO NOTHING;
 
 -- Agente: escribe en tickets y archivos; lee partners, productos y precios.

@@ -10,6 +10,13 @@ import { z } from 'zod';
 
 export const uuidSchema = z.string().uuid('debe ser un UUID valido');
 
+/* Minimo 12 y maximo 128. El maximo no es capricho: sin tope, un cuerpo de
+   megabytes convierte el hasheo Argon2 en una denegacion de servicio. */
+export const contrasenaSchema = z
+  .string()
+  .min(12, 'debe tener al menos 12 caracteres')
+  .max(128, 'no puede superar los 128 caracteres');
+
 /**
  * Nombre de rol: la clave natural de `roles.nombre` (UNIQUE).
  *
@@ -64,6 +71,8 @@ export const crearUsuarioBody = z
     idClientes: z.array(uuidSchema).max(50).default([]),
     /** Area predeterminada al cargar tickets (opcional, solo para usuarios de cliente). */
     idAreaPredeterminada: uuidSchema.nullable().optional(),
+    /** Contrasena manual opcional. Si se omite, se genera invitacion y se envia por correo. */
+    contrasena: contrasenaSchema.optional(),
   })
   .strict()
   .refine((d) => d.esAgente || d.idClientes.length > 0, {
@@ -111,19 +120,25 @@ export const actualizarUsuarioBody = z
     { message: 'hay que enviar al menos un campo a modificar' },
   );
 
-/** Canje de la invitacion. Es publico: no hay sesion todavia. */
+/** Canje de la invitacion o restablecimiento. Es publico: no hay sesion todavia. */
 export const canjearInvitacionBody = z
   .object({
     token: z.string().trim().min(20).max(200),
-    /* Minimo 12 y maximo 128, igual que el cambio de contrasena. El maximo
-       no es capricho: sin tope, un cuerpo de megabytes convierte el hasheo
-       Argon2 en una denegacion de servicio. */
-    contrasena: z
-      .string()
-      .min(12, 'debe tener al menos 12 caracteres')
-      .max(128, 'no puede superar los 128 caracteres'),
+    contrasena: contrasenaSchema,
   })
   .strict();
+
+/** Restablecimiento de contrasena por un administrador. */
+export const restablecerContrasenaBody = z
+  .object({
+    modo: z.enum(['invitacion', 'manual']),
+    contrasena: contrasenaSchema.optional(),
+  })
+  .strict()
+  .refine((d) => (d.modo === 'manual' ? d.contrasena !== undefined : d.contrasena === undefined), {
+    message: 'en modo manual debe enviar contrasena; en modo invitacion no debe enviarla',
+    path: ['contrasena'],
+  });
 
 export const tokenParams = z
   .object({
@@ -136,4 +151,5 @@ export type UsuarioIdParams = z.infer<typeof usuarioIdParams>;
 export type CrearUsuarioBody = z.infer<typeof crearUsuarioBody>;
 export type ActualizarUsuarioBody = z.infer<typeof actualizarUsuarioBody>;
 export type CanjearInvitacionBody = z.infer<typeof canjearInvitacionBody>;
+export type RestablecerContrasenaBody = z.infer<typeof restablecerContrasenaBody>;
 export type TokenParams = z.infer<typeof tokenParams>;

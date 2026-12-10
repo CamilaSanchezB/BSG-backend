@@ -16,6 +16,7 @@ import {
   actualizarUsuarioBody,
   crearUsuarioBody,
   listarUsuariosQuery,
+  restablecerContrasenaBody,
   usuarioIdParams,
 } from '../schemas/usuarios.schema.js';
 
@@ -56,4 +57,18 @@ usuariosRouter.post(
   authorize('usuarios', 'escritura'),
   validate({ params: usuarioIdParams }),
   usuariosController.reenviarInvitacion,
+);
+
+usuariosRouter.post(
+  '/:id/restablecer-contrasena',
+  authorize('usuarios', 'escritura'),
+  validate({ params: usuarioIdParams, body: restablecerContrasenaBody }),
+  usuariosController.restablecerContrasena,
+);
+
+usuariosRouter.get(
+  '/:id/contrasena',
+  authorize('usuarios', 'lectura'),
+  validate({ params: usuarioIdParams }),
+  usuariosController.verContrasena,
 );

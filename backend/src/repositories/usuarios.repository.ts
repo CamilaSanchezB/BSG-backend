@@ -188,6 +188,7 @@ export interface UsuarioListado {
   nombre: string;
   activo: boolean;
   esAgente: boolean;
+  tieneContrasena: boolean;
   roles: string[];
   /** Partners habilitados, para usuarios de cliente. */
   clientes: { idCliente: string; nombre: string }[];
@@ -230,6 +231,7 @@ const SELECT_USUARIO = `
               u.nombre,
               u.activo,
               (ag.id_agente IS NOT NULL) AS es_agente,
+              (u.contrasena_hash <> '!sin-credencial') AS tiene_contrasena,
               ap.id_area AS area_predeterminada_id,
               ap.nombre  AS area_predeterminada_nombre,
               u.fecha_creacion,
@@ -257,6 +259,7 @@ interface FilaUsuario {
   nombre: string;
   activo: boolean;
   es_agente: boolean;
+  tiene_contrasena: boolean;
   roles: string[];
   clientes: { idCliente: string; nombre: string }[];
   area_predeterminada_id: string | null;
@@ -271,6 +274,7 @@ function mapearUsuario(f: FilaUsuario): UsuarioListado {
     nombre: f.nombre,
     activo: f.activo,
     esAgente: f.es_agente,
+    tieneContrasena: f.tiene_contrasena,
     roles: f.roles,
     clientes: f.clientes,
     areaPredeterminada:
@@ -389,7 +393,8 @@ export const usuariosAdminRepository = {
     datos: {
       email: string;
       nombre: string;
-      centinela: string;
+      contrasenaHash: string;
+      contrasenaCifrada: string | null;
       roles: string[];
       esAgente: boolean;
       idClientes: string[];
@@ -397,10 +402,16 @@ export const usuariosAdminRepository = {
     },
   ): Promise<string> {
     const { rows } = await cliente.query<{ id_usuario: string }>(
-      `INSERT INTO usuarios (email, contrasena_hash, nombre, id_area_predeterminada)
-       VALUES ($1, $2, $3, $4)
+      `INSERT INTO usuarios (email, contrasena_hash, contrasena_cifrada, nombre, id_area_predeterminada)
+       VALUES ($1, $2, $3, $4, $5)
        RETURNING id_usuario`,
-      [datos.email, datos.centinela, datos.nombre, datos.idAreaPredeterminada],
+      [
+        datos.email,
+        datos.contrasenaHash,
+        datos.contrasenaCifrada,
+        datos.nombre,
+        datos.idAreaPredeterminada,
+      ],
     );
 
     const fila = rows[0];
@@ -412,6 +423,52 @@ export const usuariosAdminRepository = {
     await this.reemplazarClientes(cliente, idUsuario, datos.idClientes);
 
     return idUsuario;
+  },
+
+  async actualizarContrasena(
+    cliente: PoolClient,
+    idUsuario: string,
+    datos: { contrasenaHash: string; contrasenaCifrada: string },
+  ): Promise<void> {
+    await cliente.query(
+      `UPDATE usuarios
+          SET contrasena_hash = $2,
+              contrasena_cifrada = $3
+        WHERE id_usuario = $1`,
+      [idUsuario, datos.contrasenaHash, datos.contrasenaCifrada],
+    );
+  },
+
+  async obtenerContrasenaCifrada(idUsuario: string): Promise<{
+    idUsuario: string;
+    email: string;
+    tieneContrasena: boolean;
+    contrasenaCifrada: string | null;
+  } | null> {
+    const { rows } = await query<{
+      id_usuario: string;
+      email: string;
+      tiene_contrasena: boolean;
+      contrasena_cifrada: string | null;
+    }>(
+      `SELECT id_usuario,
+              email,
+              (contrasena_hash <> '!sin-credencial') AS tiene_contrasena,
+              contrasena_cifrada
+         FROM usuarios
+        WHERE id_usuario = $1`,
+      [idUsuario],
+    );
+
+    const f = rows[0];
+    if (!f) return null;
+
+    return {
+      idUsuario: f.id_usuario,
+      email: f.email,
+      tieneContrasena: f.tiene_contrasena,
+      contrasenaCifrada: f.contrasena_cifrada,
+    };
   },
 
   async actualizarDatos(

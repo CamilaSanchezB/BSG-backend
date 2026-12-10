@@ -106,7 +106,12 @@ export const invitacionesRepository = {
    */
   async canjear(
     cliente: PoolClient,
-    datos: { idInvitacion: string; idUsuario: string; contrasenaHash: string },
+    datos: {
+      idInvitacion: string;
+      idUsuario: string;
+      contrasenaHash: string;
+      contrasenaCifrada: string;
+    },
   ): Promise<boolean> {
     const { rowCount } = await cliente.query(
       `UPDATE invitaciones_usuario
@@ -119,11 +124,22 @@ export const invitacionesRepository = {
     if ((rowCount ?? 0) === 0) return false;
 
     await cliente.query(
-      `UPDATE usuarios SET contrasena_hash = $2 WHERE id_usuario = $1`,
-      [datos.idUsuario, datos.contrasenaHash],
+      `UPDATE usuarios
+          SET contrasena_hash = $2,
+              contrasena_cifrada = $3
+        WHERE id_usuario = $1`,
+      [datos.idUsuario, datos.contrasenaHash, datos.contrasenaCifrada],
     );
 
     return true;
+  },
+
+  /** Invalida invitaciones o enlaces de restablecimiento pendientes. */
+  async invalidarPendientes(cliente: PoolClient, idUsuario: string): Promise<void> {
+    await cliente.query(
+      `DELETE FROM invitaciones_usuario WHERE id_usuario = $1 AND fecha_uso IS NULL`,
+      [idUsuario],
+    );
   },
 
   /** Estado de la invitacion de un usuario, para mostrarlo en su detalle. */
