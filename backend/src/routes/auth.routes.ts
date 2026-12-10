@@ -11,7 +11,7 @@ import { authenticate } from '../middlewares/authenticate.js';
 import { validate } from '../middlewares/validate.js';
 import { limitadorAuth } from '../middlewares/rate-limit.js';
 import { authController } from '../controllers/auth.controller.js';
-import { loginBody } from '../schemas/auth.schema.js';
+import { loginBody, solicitarRestablecimientoBody } from '../schemas/auth.schema.js';
 import { usuariosController } from '../controllers/usuarios.controller.js';
 import { canjearInvitacionBody, tokenParams } from '../schemas/usuarios.schema.js';
 
@@ -35,6 +35,13 @@ authRouter.post('/logout', authenticate, authController.logout);
    haber `authenticate`: la credencial de estas rutas ES el token de un solo
    uso. Llevan el limitador estricto de /auth porque un token es adivinable
    en teoria, y sin limite se podria intentar en volumen. */
+
+authRouter.post(
+  '/restablecer-contrasena',
+  limitadorAuth,
+  validate({ body: solicitarRestablecimientoBody }),
+  usuariosController.solicitarRestablecimientoPublico,
+);
 
 authRouter.get(
   '/invitacion/:token',

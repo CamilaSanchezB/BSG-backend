@@ -17,6 +17,7 @@ import { crearApp } from './app.js';
 import { closeDb, initDb } from './config/db.js';
 import { initAlmacenamiento } from './config/almacenamiento.js';
 import { archivosService } from './services/archivos.service.js';
+import { facturacionRecurrenteService } from './services/facturacion-recurrente.service.js';
 
 const TIEMPO_APAGADO_MS = 15_000;
 
@@ -46,6 +47,21 @@ function programarLimpieza(): NodeJS.Timeout {
 
   const temporizador = setInterval(tarea, LIMPIEZA_CADA_MS);
   /* unref: un temporizador activo no debe impedir que el proceso termine. */
+  temporizador.unref();
+  return temporizador;
+}
+
+function programarFacturacionRecurrente(): NodeJS.Timeout {
+  const tarea = (): void => {
+    facturacionRecurrenteService.ejecutarPendientes().catch((err: unknown) => {
+      logger.warn({ err }, 'fallo la ejecucion automatica de facturacion recurrente');
+    });
+  };
+
+  /* Una pasada al arrancar para emitir abonos vencidos si el servidor estuvo detenido. */
+  tarea();
+
+  const temporizador = setInterval(tarea, LIMPIEZA_CADA_MS);
   temporizador.unref();
   return temporizador;
 }
@@ -83,6 +99,7 @@ async function main(): Promise<void> {
   servidor.headersTimeout = 66_000;
 
   const limpieza = programarLimpieza();
+  const facturacionRecurrente = programarFacturacionRecurrente();
 
   let apagando = false;
 
@@ -100,6 +117,7 @@ async function main(): Promise<void> {
     forzar.unref();
 
     clearInterval(limpieza);
+    clearInterval(facturacionRecurrente);
 
     try {
       await new Promise<void>((resolve, reject) => {

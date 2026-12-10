@@ -36,5 +36,12 @@ export const cambiarContrasenaBody = z
     path: ['contrasenaNueva'],
   });
 
+export const solicitarRestablecimientoBody = z
+  .object({
+    email: z.string().trim().toLowerCase().email().max(254),
+  })
+  .strict();
+
 export type LoginBody = z.infer<typeof loginBody>;
 export type CambiarContrasenaBody = z.infer<typeof cambiarContrasenaBody>;
+export type SolicitarRestablecimientoBody = z.infer<typeof solicitarRestablecimientoBody>;

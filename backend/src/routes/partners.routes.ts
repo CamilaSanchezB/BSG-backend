@@ -6,11 +6,12 @@
 import { Router } from 'express';
 
 import { authenticate } from '../middlewares/authenticate.js';
-import { authorize } from '../middlewares/authorize.js';
+import { authorize, soloAgente } from '../middlewares/authorize.js';
 import { validate } from '../middlewares/validate.js';
 import { partnersController } from '../controllers/partners.controller.js';
 import {
   actualizarPartnerBody,
+  crearPartnerBody,
   listarPartnersQuery,
   partnerIdParams,
 } from '../schemas/partners.schema.js';
@@ -26,6 +27,21 @@ partnersRouter.get(
   partnersController.listar,
 );
 
+partnersRouter.post(
+  '/facturacion-recurrente/ejecutar',
+  authorize('comprobantes', 'escritura'),
+  soloAgente,
+  partnersController.ejecutarFacturacionRecurrente,
+);
+
+partnersRouter.post(
+  '/',
+  authorize('partners', 'escritura'),
+  soloAgente,
+  validate({ body: crearPartnerBody }),
+  partnersController.crear,
+);
+
 partnersRouter.get(
   '/:id',
   authorize('partners', 'lectura'),
@@ -38,4 +54,12 @@ partnersRouter.patch(
   authorize('partners', 'escritura'),
   validate({ params: partnerIdParams, body: actualizarPartnerBody }),
   partnersController.actualizar,
+);
+
+partnersRouter.delete(
+  '/:id',
+  authorize('partners', 'escritura'),
+  soloAgente,
+  validate({ params: partnerIdParams }),
+  partnersController.eliminar,
 );

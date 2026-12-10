@@ -3,6 +3,7 @@ import type { Request, RequestHandler, Response } from 'express';
 
 import { usuariosService } from '../services/usuarios.service.js';
 import { UnauthorizedError } from '../utils/errors.js';
+import type { SolicitarRestablecimientoBody } from '../schemas/auth.schema.js';
 import type {
   ActualizarUsuarioBody,
   CanjearInvitacionBody,
@@ -123,6 +124,19 @@ export const usuariosController = {
   }) satisfies RequestHandler as RequestHandler,
 
   // --- Publico: no hay sesion todavia -------------------------------------
+
+  solicitarRestablecimientoPublico: (async (req, res: Response) => {
+    const body = req.body as SolicitarRestablecimientoBody;
+
+    await usuariosService.solicitarRestablecimientoPublico(body.email, {
+      ip: req.ip,
+      userAgent: req.get('user-agent'),
+      requestId: req.requestId,
+    });
+
+    /* 204 uniforme: nunca confirma si el email existe o esta activo. */
+    res.status(204).send();
+  }) satisfies RequestHandler as RequestHandler,
 
   validarInvitacion: (async (req, res: Response) => {
     const { token } = req.params as unknown as TokenParams;

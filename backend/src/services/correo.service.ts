@@ -10,6 +10,13 @@ import nodemailer, { type Transporter } from 'nodemailer';
 
 import { env } from '../config/env.js';
 import { logger } from '../utils/logger.js';
+import {
+  CID_LOGO_BASALTO,
+  RUTA_LOGO_BASALTO,
+  formatearFechaCorreo,
+  renderizarCorreoBasalto,
+  tieneLogoEmbebido,
+} from './correo-plantilla.js';
 
 export interface ResultadoEnvioCorreo {
   enviado: boolean;
@@ -45,15 +52,6 @@ function construirEnlace(rutaCanje: string): string {
   return `${base}${ruta}`;
 }
 
-function escaparHtml(texto: string): string {
-  return texto
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-}
-
 export const correoService = {
   estaConfigurado(): boolean {
     return Boolean(env.SMTP_HOST);
@@ -77,55 +75,65 @@ export const correoService = {
 
     const enlace = construirEnlace(datos.rutaCanje);
     const esReset = Boolean(datos.esRestablecimiento);
-    const asunto = esReset
-      ? 'Restablece tu contrasena en BASALTO'
-      : 'Te invitaron a BASALTO — defini tu contrasena';
+    const fechaLegible = formatearFechaCorreo(datos.fechaExpiracion);
+    const incluirLogoCid = tieneLogoEmbebido();
 
-    const nombreSeguro = escaparHtml(datos.nombre);
-    const enlaceSeguro = escaparHtml(enlace);
+    const asunto = esReset
+      ? 'Restablecé tu contraseña · Panel BASALTO'
+      : 'Te invitaron al Panel BASALTO — definí tu contraseña';
 
     const texto = esReset
       ? [
           `Hola ${datos.nombre},`,
           '',
-          'Un administrador solicito el restablecimiento de tu contrasena en BASALTO.',
-          'Usa el siguiente enlace de un solo uso para definir tu nueva contrasena:',
+          'Recibimos una solicitud para restablecer tu contraseña en el Panel BASALTO.',
+          'Usá el siguiente enlace de un solo uso para definir tu nueva contraseña:',
           '',
           enlace,
           '',
-          `El enlace vence el ${datos.fechaExpiracion}.`,
+          `Este enlace es de un solo uso y vence el ${fechaLegible}.`,
+          'Si no solicitaste este cambio, podés ignorar este correo; tu contraseña actual seguirá funcionando.',
         ].join('\n')
       : [
           `Hola ${datos.nombre},`,
           '',
-          'Se creo tu cuenta en el panel BASALTO.',
-          'Usa el siguiente enlace de un solo uso para definir tu contrasena e ingresar:',
+          'Se creó tu cuenta en el Panel de gestión BASALTO.',
+          'Usá el siguiente enlace de un solo uso para definir tu contraseña e ingresar:',
           '',
           enlace,
           '',
-          `El enlace vence el ${datos.fechaExpiracion}.`,
+          `Este enlace es de un solo uso y vence el ${fechaLegible}.`,
         ].join('\n');
 
-    const html = `
-      <div style="font-family: sans-serif; line-height: 1.5; color: #1f2937;">
-        <p>Hola <strong>${nombreSeguro}</strong>,</p>
-        <p>${
-          esReset
-            ? 'Un administrador solicit&oacute; el restablecimiento de tu contrase&ntilde;a en BASALTO.'
-            : 'Se cre&oacute; tu cuenta en el panel BASALTO.'
-        }</p>
-        <p>Us&aacute; el siguiente enlace de un solo uso para definir tu contrase&ntilde;a:</p>
-        <p style="margin: 20px 0;">
-          <a href="${enlaceSeguro}" style="display:inline-block;padding:10px 18px;background:#111827;color:#ffffff;text-decoration:none;border-radius:6px;">
-            ${esReset ? 'Restablecer contrase&ntilde;a' : 'Definir contrase&ntilde;a'}
-          </a>
-        </p>
-        <p style="font-size: 12px; color: #6b7280;">
-          Si el bot&oacute;n no funciona, copi&aacute; y peg&aacute; este enlace en tu navegador:<br />
-          <span>${enlaceSeguro}</span>
-        </p>
-      </div>
-    `.trim();
+    const html = renderizarCorreoBasalto({
+      preheader: esReset
+        ? 'Usá este enlace de un solo uso para definir una nueva contraseña en BASALTO.'
+        : 'Tu cuenta en BASALTO está lista. Definí tu contraseña para ingresar.',
+      titulo: esReset ? 'Restablecé tu contraseña' : 'Bienvenido a BASALTO',
+      subtitulo: 'Panel de gestión',
+      nombreDestinatario: datos.nombre,
+      parrafos: esReset
+        ? [
+            'Recibimos una solicitud para restablecer la contraseña de tu cuenta en el Panel de gestión BASALTO.',
+            'Hacé clic en el siguiente botón para elegir una nueva contraseña de al menos 12 caracteres.',
+          ]
+        : [
+            'Se creó tu cuenta en el Panel de gestión BASALTO.',
+            'Para activar el acceso, hacé clic en el siguiente botón y definí tu propia contraseña de al menos 12 caracteres.',
+          ],
+      boton: {
+        texto: esReset ? 'Restablecer contraseña' : 'Definir contraseña',
+        url: enlace,
+      },
+      aviso: `Este enlace es de un solo uso y vence el ${fechaLegible}.`,
+      ...(esReset
+        ? {
+            notaSeguridad:
+              'Si no solicitaste este restablecimiento, podés ignorar este correo de forma segura: tu contraseña actual no cambiará.',
+          }
+        : {}),
+      incluirLogoCid,
+    });
 
     try {
       await transporter.sendMail({
@@ -134,6 +142,17 @@ export const correoService = {
         subject: asunto,
         text: texto,
         html,
+        ...(incluirLogoCid
+          ? {
+              attachments: [
+                {
+                  filename: 'basalto-logo.png',
+                  path: RUTA_LOGO_BASALTO,
+                  cid: CID_LOGO_BASALTO,
+                },
+              ],
+            }
+          : {}),
       });
       return { enviado: true };
     } catch (error) {

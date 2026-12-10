@@ -15,6 +15,7 @@ import { randomBytes, createHash } from 'node:crypto';
 import { withTransaction } from '../config/db.js';
 import {
   usuariosAdminRepository,
+  usuariosRepository,
   type RolCatalogo,
   type UsuarioDetalle,
   type UsuarioListado,
@@ -622,8 +623,77 @@ export const usuariosService = {
   },
 
   // -------------------------------------------------------------------------
-  // Canje de la invitacion (publico: todavia no hay sesion)
+  // Canje de la invitacion y restablecimiento publico (todavia no hay sesion)
   // -------------------------------------------------------------------------
+
+  /**
+   * Solicitud publica de restablecimiento de contrasena desde /ingreso.
+   *
+   * Respuesta uniforme (A.8.5): nunca revela si el email existe o si la cuenta
+   * esta desactivada. Si existe y esta activa, emite un token de un solo uso y
+   * envia el enlace por correo SMTP.
+   */
+  async solicitarRestablecimientoPublico(
+    email: string,
+    contexto: Contexto & { userAgent?: string | undefined },
+  ): Promise<void> {
+    const usuario = await usuariosRepository.buscarPorEmail(email);
+
+    if (!usuario || !usuario.activo) {
+      auditar({
+        accion: 'password.reseteada',
+        idUsuario: usuario?.idUsuario ?? null,
+        entidad: 'usuarios',
+        ...(usuario ? { idEntidad: usuario.idUsuario } : {}),
+        resultado: 'fallo',
+        ip: contexto.ip,
+        userAgent: contexto.userAgent,
+        requestId: contexto.requestId,
+        metadatos: {
+          motivo: usuario
+            ? 'solicitud publica para usuario desactivado'
+            : 'solicitud publica para email inexistente',
+        },
+      });
+      return;
+    }
+
+    const { token, tokenHash } = nuevoToken();
+
+    const invitacion = await withTransaction((cliente) =>
+      invitacionesRepository.crear(cliente, {
+        idUsuario: usuario.idUsuario,
+        tokenHash,
+        horasValidez: env.INVITACION_HORAS_VALIDEZ,
+        idEmisor: null,
+      }),
+    );
+
+    const rutaCanje = `/definir-contrasena?token=${encodeURIComponent(token)}`;
+    const envio = await correoService.enviarInvitacion({
+      para: usuario.email,
+      nombre: usuario.nombre,
+      rutaCanje,
+      fechaExpiracion: invitacion.fechaExpiracion,
+      esRestablecimiento: true,
+    });
+
+    auditar({
+      accion: 'password.reseteada',
+      idUsuario: usuario.idUsuario,
+      entidad: 'usuarios',
+      idEntidad: usuario.idUsuario,
+      resultado: envio.enviado ? 'exito' : 'fallo',
+      ip: contexto.ip,
+      userAgent: contexto.userAgent,
+      requestId: contexto.requestId,
+      metadatos: {
+        motivo: 'solicitud publica de restablecimiento',
+        email: usuario.email,
+        correoEnviado: envio.enviado,
+      },
+    });
+  },
 
   /**
    * Comprueba si un token sirve, para que el panel no le pida al usuario una

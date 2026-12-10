@@ -63,6 +63,7 @@ services:
       - ./db/migraciones/013-roles-usuario-cliente.sql:/docker-entrypoint-initdb.d/11-migracion-013.sql:ro
       - ./db/migraciones/014-areas-tickets.sql:/docker-entrypoint-initdb.d/12-migracion-014.sql:ro
       - ./db/migraciones/015-contrasenas-y-superusuario.sql:/docker-entrypoint-initdb.d/13-migracion-015.sql:ro
+      - ./db/migraciones/016-partners-tipos-dinamicos-y-facturacion.sql:/docker-entrypoint-initdb.d/14-migracion-016.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-basalto} -d basalto"]
       interval: 10s
