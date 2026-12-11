@@ -114,6 +114,12 @@ const baseSchema = z.object({
   RATE_LIMIT_WINDOW_MIN: z.coerce.number().int().positive().default(15),
   RATE_LIMIT_MAX: z.coerce.number().int().positive().default(300),
   RATE_LIMIT_AUTH_MAX: z.coerce.number().int().positive().default(10),
+
+  /* --- Sincronizacion diaria de cotizacion USD oficial (DolarAPI) ------- */
+  DOLAR_SYNC_ENABLED: booleanish.default('true'),
+  DOLAR_API_URL: z.string().url().default('https://dolarapi.com/v1/dolares/oficial'),
+  DOLAR_SYNC_TZ: z.string().min(1).default('America/Argentina/Buenos_Aires'),
+  DOLAR_SYNC_HORA: z.coerce.number().int().min(0).max(23).default(8),
 });
 
 const envSchema = baseSchema

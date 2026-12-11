@@ -110,18 +110,34 @@ export interface ListaPrecioDeComprobante {
   descripcion: string;
 }
 
+export interface CuentaDeComprobante {
+  idCuenta: string;
+  nombre: string;
+  esPersonal: boolean;
+}
+
+export interface CajaDeComprobante {
+  idCaja: string;
+  nombre: string;
+  tipo: 'bancarizada' | 'efectivo' | 'usd';
+  moneda: 'ARS' | 'USD';
+}
+
 export interface Comprobante {
   idComprobante: string;
   tipo: string;
   /** Texto del tipo, de `tipos_comprobantes.descripcion`. */
   tipoDescripcion: string;
   letra: string;
+  moneda: 'ARS' | 'USD';
   /** Cadena: los ceros de adelante son parte del numero impreso. */
   puntoVenta: string;
   numero: string;
   etiqueta: string;
   partner: PartnerDeComprobante;
   fechaEmision: string;
+  fechaVencimiento: string | null;
+  estado: string;
   totalSinIva: number;
   totalIva: number;
   porcentajeDto: number;
@@ -130,6 +146,8 @@ export interface Comprobante {
   /** Una cabecera sin renglones es un error de carga; se ve desde el listado. */
   cantidadRenglones: number;
   listaPrecio: ListaPrecioDeComprobante | null;
+  cuenta: CuentaDeComprobante | null;
+  caja: CajaDeComprobante | null;
   archivo: ArchivoDeComprobante | null;
   fechaCreacion: string;
   fechaActualizacion: string;
@@ -181,6 +199,8 @@ export interface FiltroComprobantes {
   busqueda?: string | undefined;
   tipo?: string | undefined;
   letra?: string | undefined;
+  moneda?: 'ARS' | 'USD' | undefined;
+  estado?: string | undefined;
   puntoVenta?: string | undefined;
   idPartner?: string | undefined;
   desde?: string | undefined;
@@ -209,6 +229,7 @@ interface FilaComprobante {
   tipo: string;
   tipo_descripcion: string;
   letra: string;
+  moneda: 'ARS' | 'USD';
   punto_venta: string;
   numero: string;
   etiqueta: string;
@@ -216,6 +237,8 @@ interface FilaComprobante {
   razon_social: string;
   partner_codigo: string;
   fecha_emision: string;
+  fecha_vencimiento: string | null;
+  estado: string;
   total_sin_iva: string;
   total_iva: string;
   porcentaje_dto: string;
@@ -224,6 +247,13 @@ interface FilaComprobante {
   id_lista_precio: string | null;
   lista_codigo: string | null;
   lista_descripcion: string | null;
+  id_cuenta: string | null;
+  cuenta_nombre: string | null;
+  cuenta_es_personal: boolean | null;
+  id_caja: string | null;
+  caja_nombre: string | null;
+  caja_tipo: 'bancarizada' | 'efectivo' | 'usd' | null;
+  caja_moneda: 'ARS' | 'USD' | null;
   id_archivo: string | null;
   archivo_nombre: string | null;
   archivo_mime_type: string | null;
@@ -251,6 +281,7 @@ const SELECT_COMPROBANTE = `
                  mostrando el codigo, no desaparecer del listado. */
               coalesce(tc.descripcion, c.tipo::text) AS tipo_descripcion,
               c.letra::text AS letra,
+              c.moneda,
               c.punto_venta,
               c.numero,
               ${sqlEtiquetaComprobante('c')} AS etiqueta,
@@ -258,12 +289,21 @@ const SELECT_COMPROBANTE = `
               p.razon_social,
               p.codigo AS partner_codigo,
               to_char(c.fecha_emision, 'YYYY-MM-DD') AS fecha_emision,
+              to_char(c.fecha_vencimiento, 'YYYY-MM-DD') AS fecha_vencimiento,
+              c.estado,
               c.total_sin_iva, c.total_iva, c.porcentaje_dto, c.total,
               (SELECT count(*) FROM detalle_comprobantes dc
                 WHERE dc.id_comprobante = c.id_comprobante) AS cantidad_renglones,
               lp.id_lista_precio,
               lp.codigo     AS lista_codigo,
               lp.descripcion AS lista_descripcion,
+              cu.id_cuenta,
+              cu.nombre     AS cuenta_nombre,
+              cu.es_personal AS cuenta_es_personal,
+              ca.id_caja,
+              ca.nombre     AS caja_nombre,
+              ca.tipo       AS caja_tipo,
+              ca.moneda     AS caja_moneda,
               a.id_archivo,
               a.nombre      AS archivo_nombre,
               a.mime_type   AS archivo_mime_type,
@@ -275,6 +315,8 @@ const FROM_COMPROBANTE = `
          FROM comprobantes c
          JOIN partners p        ON p.id_partner = c.id_partner
          LEFT JOIN listas_precios lp ON lp.id_lista_precio = c.id_lista_precio
+         LEFT JOIN cuentas cu   ON cu.id_cuenta = c.id_cuenta
+         LEFT JOIN cajas ca     ON ca.id_caja = c.id_caja
          LEFT JOIN archivos a   ON a.id_archivo = c.id_archivo
          LEFT JOIN tipos_comprobantes tc ON tc.tipo = c.tipo`;
 
@@ -284,6 +326,7 @@ function mapear(f: FilaComprobante): Comprobante {
     tipo: f.tipo,
     tipoDescripcion: f.tipo_descripcion,
     letra: f.letra,
+    moneda: f.moneda,
     puntoVenta: f.punto_venta,
     numero: f.numero,
     etiqueta: f.etiqueta,
@@ -293,6 +336,8 @@ function mapear(f: FilaComprobante): Comprobante {
       codigo: f.partner_codigo,
     },
     fechaEmision: f.fecha_emision,
+    fechaVencimiento: f.fecha_vencimiento,
+    estado: f.estado,
     /* numeric llega como string del driver: se convierte explicitamente, igual
        que `valorUm` en listas de precios. */
     totalSinIva: Number(f.total_sin_iva),
@@ -306,6 +351,23 @@ function mapear(f: FilaComprobante): Comprobante {
             idListaPrecio: f.id_lista_precio,
             codigo: f.lista_codigo,
             descripcion: f.lista_descripcion,
+          }
+        : null,
+    cuenta:
+      f.id_cuenta && f.cuenta_nombre
+        ? {
+            idCuenta: f.id_cuenta,
+            nombre: f.cuenta_nombre,
+            esPersonal: Boolean(f.cuenta_es_personal),
+          }
+        : null,
+    caja:
+      f.id_caja && f.caja_nombre && f.caja_tipo && f.caja_moneda
+        ? {
+            idCaja: f.id_caja,
+            nombre: f.caja_nombre,
+            tipo: f.caja_tipo,
+            moneda: f.caja_moneda,
           }
         : null,
     archivo:
@@ -352,8 +414,10 @@ export const comprobantesRepository = {
           AND ($7::date IS NULL OR c.fecha_emision <= $7::date)
           AND ($8::boolean IS NULL OR (c.id_archivo IS NOT NULL) = $8::boolean)
           AND ($9::text IS NULL OR c.punto_venta = $9)
+          AND ($10::text IS NULL OR c.moneda = $10)
+          AND ($11::text IS NULL OR c.estado = $11)
         ORDER BY c.fecha_emision DESC, c.fecha_creacion DESC, c.id_comprobante DESC
-        LIMIT $10 OFFSET $11`,
+        LIMIT $12 OFFSET $13`,
       [
         alcance,
         patron,
@@ -364,6 +428,8 @@ export const comprobantesRepository = {
         filtro.hasta ?? null,
         filtro.conArchivo ?? null,
         filtro.puntoVenta ?? null,
+        filtro.moneda ?? null,
+        filtro.estado ?? null,
         filtro.limite,
         filtro.desplazamiento,
       ],
@@ -665,11 +731,16 @@ export const comprobantesRepository = {
       idPartner: string;
       idArchivo: string | null;
       idListaPrecio: string | null;
+      idCuenta?: string | null;
+      idCaja?: string | null;
       tipo: string;
       letra: string;
+      moneda?: 'ARS' | 'USD';
       puntoVenta: string;
       numero: string;
       fechaEmision: string | null;
+      fechaVencimiento?: string | null;
+      estado?: string;
       porcentajeDto: number;
       renglones: readonly RenglonParaInsertar[];
     },
@@ -692,14 +763,20 @@ export const comprobantesRepository = {
        )
        INSERT INTO comprobantes
               (id_partner, id_archivo, id_lista_precio, tipo, letra, punto_venta, numero,
-               fecha_emision, porcentaje_dto, total_sin_iva, total_iva)
+               fecha_emision, porcentaje_dto, total_sin_iva, total_iva, moneda,
+               fecha_vencimiento, estado, id_cuenta, id_caja)
        SELECT $1::uuid, $2::uuid, $3::uuid,
               $4::tipo_comprobante, $5::letra_comprobante,
               lpad($6::text, 5, '0'), lpad($7::text, 8, '0'),
               coalesce($8::date, CURRENT_DATE),
               $9::numeric,
               coalesce(sum(base), 0),
-              coalesce(sum(round(base * alicuota / 100, 2)), 0)
+              coalesce(sum(round(base * alicuota / 100, 2)), 0),
+              $13::varchar(3),
+              $14::date,
+              $15::varchar(25),
+              $16::uuid,
+              $17::uuid
          FROM base
        RETURNING id_comprobante`,
       [
@@ -715,6 +792,11 @@ export const comprobantesRepository = {
         datos.renglones.map((r) => r.importeLista),
         datos.renglones.map((r) => r.porcentajeDto),
         datos.renglones.map((r) => r.porcentajeIva),
+        datos.moneda ?? 'ARS',
+        datos.fechaVencimiento ?? null,
+        datos.estado ?? 'nuevo',
+        datos.idCuenta ?? null,
+        datos.idCaja ?? null,
       ],
     );
 
@@ -758,20 +840,47 @@ export const comprobantesRepository = {
    * edita. `fecha_actualizacion` la pone el trigger
    * `comprobantes_set_fecha_actualizacion`.
    */
-  async vincularArchivo(
+  async actualizar(
     idComprobante: string,
-    idArchivo: string | null,
-    fechaActualizacionEsperada?: string | undefined,
+    cambios: {
+      idArchivo?: string | null | undefined;
+      estado?: string | undefined;
+      fechaVencimiento?: string | null | undefined;
+      idCuenta?: string | null | undefined;
+      idCaja?: string | null | undefined;
+      fechaActualizacionEsperada?: string | undefined;
+    },
+    cliente?: PoolClient,
   ): Promise<boolean> {
-    const { rowCount } = await query(
-      `UPDATE comprobantes
-          SET id_archivo = $2::uuid
+    const tocaArchivo = cambios.idArchivo !== undefined;
+    const tocaVencimiento = cambios.fechaVencimiento !== undefined;
+    const tocaCuenta = cambios.idCuenta !== undefined;
+    const tocaCaja = cambios.idCaja !== undefined;
+
+    const sql = `UPDATE comprobantes
+          SET id_archivo = CASE WHEN $2::boolean THEN $3::uuid ELSE id_archivo END,
+              estado = coalesce($4::varchar(25), estado),
+              fecha_vencimiento = CASE WHEN $5::boolean THEN $6::date ELSE fecha_vencimiento END,
+              id_cuenta = CASE WHEN $7::boolean THEN $8::uuid ELSE id_cuenta END,
+              id_caja = CASE WHEN $9::boolean THEN $10::uuid ELSE id_caja END
         WHERE id_comprobante = $1
-          AND ($3::timestamptz IS NULL
+          AND ($11::timestamptz IS NULL
                OR date_trunc('milliseconds', fecha_actualizacion)
-                  = date_trunc('milliseconds', $3::timestamptz))`,
-      [idComprobante, idArchivo, fechaActualizacionEsperada ?? null],
-    );
+                  = date_trunc('milliseconds', $11::timestamptz))`;
+    const params = [
+      idComprobante,
+      tocaArchivo,
+      tocaArchivo ? cambios.idArchivo : null,
+      cambios.estado ?? null,
+      tocaVencimiento,
+      tocaVencimiento ? cambios.fechaVencimiento : null,
+      tocaCuenta,
+      tocaCuenta ? cambios.idCuenta : null,
+      tocaCaja,
+      tocaCaja ? cambios.idCaja : null,
+      cambios.fechaActualizacionEsperada ?? null,
+    ];
+    const { rowCount } = cliente ? await cliente.query(sql, params) : await query(sql, params);
     return (rowCount ?? 0) > 0;
   },
 };

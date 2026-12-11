@@ -55,6 +55,7 @@ export const actualizarTipoBody = z
     letraFija: z.boolean().optional(),
     puntoVentaPorOmision: puntoVentaPorOmision.nullable().optional(),
     porcentajeIvaPorOmision: z.number().min(0).max(100).nullable().optional(),
+    plazoVencimientoDias: z.number().int().min(0).max(3650).nullable().optional(),
     loNumeraElSistema: z.boolean().optional(),
     fechaActualizacion: z
       .string()
@@ -70,6 +71,7 @@ export const actualizarTipoBody = z
       d.letraFija !== undefined ||
       d.puntoVentaPorOmision !== undefined ||
       d.porcentajeIvaPorOmision !== undefined ||
+      d.plazoVencimientoDias !== undefined ||
       d.loNumeraElSistema !== undefined,
     { message: 'hay que enviar al menos un campo a modificar' },
   );

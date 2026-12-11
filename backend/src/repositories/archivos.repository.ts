@@ -84,6 +84,18 @@ export const archivosRepository = {
                 SELECT 1 FROM comprobantes c
                  WHERE c.id_archivo = a.id_archivo
               )
+          AND NOT EXISTS (
+                SELECT 1 FROM activos_archivos aa
+                 WHERE aa.id_archivo = a.id_archivo
+              )
+          AND NOT EXISTS (
+                SELECT 1 FROM activos ac
+                 WHERE ac.id_archivo_foto = a.id_archivo
+              )
+          AND NOT EXISTS (
+                SELECT 1 FROM configuracion_qr_partners cqr
+                 WHERE cqr.id_archivo_logo = a.id_archivo
+              )
         FOR UPDATE`,
       [idArchivos, idPropietario],
     );
@@ -210,6 +222,32 @@ export const archivosRepository = {
                WHERE c.id_archivo = a.id_archivo
                  AND ($2::uuid[] IS NULL OR c.id_partner = ANY($2::uuid[]))
             )
+            OR EXISTS (
+              SELECT 1
+                FROM activos ac
+               WHERE ac.id_archivo_foto = a.id_archivo
+                 AND ($2::uuid[] IS NULL OR ac.id_partner = ANY($2::uuid[]))
+            )
+            OR EXISTS (
+              SELECT 1
+                FROM activos_archivos aa
+                LEFT JOIN activos ac ON ac.id_activo = aa.id_activo
+                LEFT JOIN activos_imputaciones imp ON imp.id_imputacion = aa.id_imputacion
+                LEFT JOIN activos ac_imp ON ac_imp.id_activo = imp.id_activo
+                LEFT JOIN activos_mantenimientos mnt ON mnt.id_mantenimiento = aa.id_mantenimiento
+                LEFT JOIN activos ac_mnt ON ac_mnt.id_activo = mnt.id_activo
+               WHERE aa.id_archivo = a.id_archivo
+                 AND (
+                   $2::uuid[] IS NULL
+                   OR coalesce(ac.id_partner, ac_imp.id_partner, ac_mnt.id_partner) = ANY($2::uuid[])
+                 )
+            )
+            OR EXISTS (
+              SELECT 1
+                FROM configuracion_qr_partners cqr
+               WHERE cqr.id_archivo_logo = a.id_archivo
+                 AND ($2::uuid[] IS NULL OR cqr.id_partner IS NULL OR cqr.id_partner = ANY($2::uuid[]))
+            )
           )
         LIMIT 1`,
       [idArchivo, alcance, esAgente, alcanceUsuario],
@@ -250,6 +288,18 @@ export const archivosRepository = {
           AND NOT EXISTS (
                 SELECT 1 FROM comprobantes c
                  WHERE c.id_archivo = a.id_archivo
+              )
+          AND NOT EXISTS (
+                SELECT 1 FROM activos_archivos aa
+                 WHERE aa.id_archivo = a.id_archivo
+              )
+          AND NOT EXISTS (
+                SELECT 1 FROM activos ac
+                 WHERE ac.id_archivo_foto = a.id_archivo
+              )
+          AND NOT EXISTS (
+                SELECT 1 FROM configuracion_qr_partners cqr
+                 WHERE cqr.id_archivo_logo = a.id_archivo
               )`,
       [String(horas)],
     );

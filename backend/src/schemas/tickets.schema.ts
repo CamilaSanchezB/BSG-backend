@@ -23,14 +23,21 @@ export const codigoEstado = z.enum([
 
 export const prioridadSchema = z.enum(['baja', 'media', 'alta', 'critica']);
 
+export const tipoIncidenciaSchema = z.enum(['software', 'hardware']);
+
 export const listarTicketsQuery = z
   .object({
     pagina: z.coerce.number().int().positive().default(1),
     /* Techo de 100: evita que una peticion pida 10 millones de filas
        (A.8.6, gestion de capacidad). */
     porPagina: z.coerce.number().int().positive().max(100).default(20),
+    busqueda: z.string().trim().min(1).max(100).optional(),
     estado: codigoEstado.optional(),
+    prioridad: prioridadSchema.optional(),
     idCliente: uuidSchema.optional(),
+    idAgente: z.union([uuidSchema, z.literal('sin_asignar')]).optional(),
+    idArea: uuidSchema.optional(),
+    tipoIncidencia: tipoIncidenciaSchema.optional(),
   })
   .strict();
 
@@ -48,6 +55,13 @@ export const crearTicketBody = z
     /* Solo lo usan los agentes internos; el servicio lo ignora o lo rechaza
        para un usuario de cliente. */
     idCliente: uuidSchema.optional(),
+    /* Dueno del ticket (fila de usuarios_clientes del partner). Si lo carga
+       un agente puede elegirlo a mano o dejarlo null; si lo carga un cliente
+       se fuerza su propio vinculo. */
+    idUsuarioCliente: uuidSchema.nullable().optional(),
+    /* Diferencia entre incidencia de software o hardware. Si es hardware y el
+       dueno tiene un activo imputado, impacta automaticamente en ese activo. */
+    tipoIncidencia: tipoIncidenciaSchema.nullable().optional(),
     /* Area opcional del ticket. Si un usuario de cliente omite la clave, el
        servicio toma su area predeterminada (si tiene); si manda null, queda
        sin area; si manda otro UUID, usa esa area. */
@@ -76,6 +90,8 @@ export const actualizarTicketBody = z
     prioridad: prioridadSchema.optional(),
     idAgente: uuidSchema.nullable().optional(),
     idArea: uuidSchema.nullable().optional(),
+    idUsuarioCliente: uuidSchema.nullable().optional(),
+    tipoIncidencia: tipoIncidenciaSchema.nullable().optional(),
     fechaActualizacion: z
       .string()
       .datetime({ offset: true, message: 'debe ser una fecha ISO-8601 con zona' })
@@ -87,8 +103,13 @@ export const actualizarTicketBody = z
       d.estado !== undefined ||
       d.prioridad !== undefined ||
       d.idAgente !== undefined ||
-      d.idArea !== undefined,
-    { message: 'hay que enviar al menos uno de: estado, prioridad, idAgente, idArea' },
+      d.idArea !== undefined ||
+      d.idUsuarioCliente !== undefined ||
+      d.tipoIncidencia !== undefined,
+    {
+      message:
+        'hay que enviar al menos uno de: estado, prioridad, idAgente, idArea, idUsuarioCliente, tipoIncidencia',
+    },
   );
 
 export const listarDetallesQuery = z

@@ -163,4 +163,131 @@ export const correoService = {
       return { enviado: false, motivo: 'Error al enviar correo por SMTP' };
     }
   },
+
+  async enviarComprobante(datos: {
+    para: string;
+    nombreDestinatario: string;
+    razonSocialPartner: string;
+    idComprobante: string;
+    etiqueta: string;
+    tipoDescripcion: string;
+    fechaEmision: string;
+    fechaVencimiento: string | null;
+    moneda: 'ARS' | 'USD';
+    total: number;
+    mensaje?: string | undefined;
+    adjunto?: {
+      filename: string;
+      path: string;
+      contentType?: string | undefined;
+    } | undefined;
+  }): Promise<ResultadoEnvioCorreo> {
+    const transporter = obtenerTransporter();
+    if (!transporter) {
+      logger.warn(
+        { destinatario: datos.para, idComprobante: datos.idComprobante },
+        'SMTP_HOST no configurado: no se envio comprobante por correo',
+      );
+      return { enviado: false, motivo: 'SMTP no configurado en el servidor' };
+    }
+
+    const enlace = construirEnlace(`/comprobantes/${datos.idComprobante}`);
+    const incluirLogoCid = tieneLogoEmbebido();
+    const importeFormateado = new Intl.NumberFormat('es-AR', {
+      style: 'currency',
+      currency: datos.moneda === 'USD' ? 'USD' : 'ARS',
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(datos.total);
+
+    const asunto = `Comprobante ${datos.etiqueta} · ${datos.razonSocialPartner} · BASALTO`;
+
+    const parrafos: string[] = [
+      `Te enviamos el comprobante ${datos.etiqueta} (${datos.tipoDescripcion}) correspondiente a ${datos.razonSocialPartner}.`,
+    ];
+    if (datos.mensaje && datos.mensaje.trim() !== '') {
+      parrafos.push(datos.mensaje.trim());
+    }
+
+    const detalleTabla: { etiqueta: string; valor: string }[] = [
+      { etiqueta: 'Comprobante', valor: datos.etiqueta },
+      { etiqueta: 'Tipo', valor: datos.tipoDescripcion },
+      { etiqueta: 'Fecha de emisión', valor: datos.fechaEmision },
+      ...(datos.fechaVencimiento
+        ? [{ etiqueta: 'Vencimiento', valor: datos.fechaVencimiento }]
+        : []),
+      { etiqueta: 'Importe total', valor: importeFormateado },
+    ];
+
+    const aviso = datos.adjunto
+      ? `El archivo PDF (${datos.adjunto.filename}) se encuentra adjunto en este correo.`
+      : 'Podés consultar el detalle completo del comprobante ingresando al Panel BASALTO.';
+
+    const texto = [
+      `Hola ${datos.nombreDestinatario},`,
+      '',
+      ...parrafos,
+      '',
+      ...detalleTabla.map((f) => `${f.etiqueta}: ${f.valor}`),
+      '',
+      aviso,
+      '',
+      `Ver en el panel: ${enlace}`,
+    ].join('\n');
+
+    const html = renderizarCorreoBasalto({
+      preheader: `Comprobante ${datos.etiqueta} por ${importeFormateado}.`,
+      titulo: datos.etiqueta,
+      subtitulo: datos.tipoDescripcion,
+      nombreDestinatario: datos.nombreDestinatario,
+      parrafos,
+      detalleTabla,
+      boton: {
+        texto: 'Ver comprobante en el panel',
+        url: enlace,
+      },
+      aviso,
+      incluirLogoCid,
+    });
+
+    const attachments: Array<{
+      filename: string;
+      path: string;
+      cid?: string;
+      contentType?: string;
+    }> = [];
+
+    if (incluirLogoCid) {
+      attachments.push({
+        filename: 'basalto-logo.png',
+        path: RUTA_LOGO_BASALTO,
+        cid: CID_LOGO_BASALTO,
+      });
+    }
+    if (datos.adjunto) {
+      attachments.push({
+        filename: datos.adjunto.filename,
+        path: datos.adjunto.path,
+        ...(datos.adjunto.contentType ? { contentType: datos.adjunto.contentType } : {}),
+      });
+    }
+
+    try {
+      await transporter.sendMail({
+        from: env.SMTP_FROM,
+        to: datos.para,
+        subject: asunto,
+        text: texto,
+        html,
+        ...(attachments.length > 0 ? { attachments } : {}),
+      });
+      return { enviado: true };
+    } catch (error) {
+      logger.error(
+        { err: error, destinatario: datos.para, idComprobante: datos.idComprobante },
+        'Error al enviar comprobante por SMTP',
+      );
+      return { enviado: false, motivo: 'Error al enviar correo por SMTP' };
+    }
+  },
 };

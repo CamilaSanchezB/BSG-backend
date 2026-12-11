@@ -66,6 +66,8 @@ export interface OpcionesCorreoBasalto {
   nombreDestinatario: string;
   /** Parrafos del cuerpo (texto plano; se escapan automaticamente). */
   parrafos: string[];
+  /** Filas opcionales de resumen (ej. datos clave de un comprobante). */
+  detalleTabla?: { etiqueta: string; valor: string }[];
   /** Boton de accion principal. */
   boton: {
     texto: string;
@@ -97,6 +99,26 @@ export function renderizarCorreoBasalto(o: OpcionesCorreoBasalto): string {
         `<p style="margin:0 0 14px 0;font-size:14px;line-height:1.6;color:#2b2b2b;">${escaparHtml(p)}</p>`,
     )
     .join('');
+
+  const detalleTablaHtml =
+    o.detalleTabla && o.detalleTabla.length > 0
+      ? `
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:18px 0 0 0;border:1px solid #dcdfe4;border-radius:6px;border-collapse:separate;overflow:hidden;">
+        ${o.detalleTabla
+          .map(
+            (fila, idx) => `
+          <tr>
+            <td style="padding:8px 12px;font-size:12px;color:#5c5f66;background-color:#f6f7f9;${idx > 0 ? 'border-top:1px solid #dcdfe4;' : ''}width:42%;font-weight:600;">
+              ${escaparHtml(fila.etiqueta)}
+            </td>
+            <td style="padding:8px 12px;font-size:13px;color:#2b2b2b;background-color:#ffffff;${idx > 0 ? 'border-top:1px solid #dcdfe4;' : ''}font-weight:500;">
+              ${escaparHtml(fila.valor)}
+            </td>
+          </tr>`,
+          )
+          .join('')}
+      </table>`
+      : '';
 
   const avisoHtml = o.aviso
     ? `
@@ -166,6 +188,8 @@ export function renderizarCorreoBasalto(o: OpcionesCorreoBasalto): string {
               </p>
 
               ${parrafosHtml}
+
+              ${detalleTablaHtml}
 
               <!-- Boton primario igual al panel (#ff9100 con texto #2b2b2b) -->
               <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:24px 0 0 0;">

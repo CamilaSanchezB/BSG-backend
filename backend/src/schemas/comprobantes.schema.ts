@@ -33,6 +33,22 @@ export const tipoComprobante = z.enum([
 /** Espeja el enum `letra_comprobante`. */
 export const letraComprobante = z.enum(['A', 'B', 'C', 'E', 'M', 'X']);
 
+/** Moneda del comprobante (ARS o USD). */
+export const monedaComprobante = z.enum(['ARS', 'USD']);
+
+/** Estado de seguimiento del comprobante. */
+export const estadoComprobante = z.enum([
+  'borrador',
+  'nuevo',
+  'enviado',
+  'aceptado',
+  'rechazado',
+  'parcialmente_pagado',
+  'pagado',
+  'vencido',
+  'anulado',
+]);
+
 /**
  * Numeracion.
  *
@@ -111,6 +127,8 @@ export const listarComprobantesQuery = z
     busqueda: z.string().trim().min(1).max(100).optional(),
     tipo: tipoComprobante.optional(),
     letra: letraComprobante.optional(),
+    moneda: monedaComprobante.optional(),
+    estado: estadoComprobante.optional(),
     /* Se normaliza igual que en el alta, para que filtrar por "7" encuentre
        los que estan guardados como "00007". */
     puntoVenta: puntoVentaSchema.optional(),
@@ -146,6 +164,7 @@ export const crearComprobanteBody = z
     idPartner: uuidSchema,
     tipo: tipoComprobante,
     letra: letraComprobante,
+    moneda: monedaComprobante.default('ARS'),
     puntoVenta: puntoVentaSchema,
     /**
      * Opcional solo para los tipos cuya configuracion tiene
@@ -159,6 +178,10 @@ export const crearComprobanteBody = z
     numero: numeroComprobante.optional(),
     /** Sin fecha, `CURRENT_DATE` (es el default de la columna). */
     fechaEmision: z.string().date('debe ser una fecha AAAA-MM-DD').optional(),
+    /** Fecha de vencimiento o validez del presupuesto; si se omite se calcula con el plazo del tipo. */
+    fechaVencimiento: z.string().date('debe ser una fecha AAAA-MM-DD').nullable().optional(),
+    /** Estado inicial de seguimiento (por omision `nuevo`). */
+    estado: estadoComprobante.default('nuevo'),
     /**
      * Descuento de cabecera. Baja el importe: se prorratea por alicuota de
      * IVA sobre la suma de los netos de renglon. Es ADEMAS del descuento de
@@ -169,6 +192,10 @@ export const crearComprobanteBody = z
     idArchivo: uuidSchema.optional(),
     /** Lista de precios aplicada al comprobante (por defecto la del partner). */
     idListaPrecio: uuidSchema.optional(),
+    /** Cuenta de imputacion por defecto (si se omite, Basalto). */
+    idCuenta: uuidSchema.nullable().optional(),
+    /** Caja de imputacion por defecto (si se omite, bancarizada ARS o caja USD). */
+    idCaja: uuidSchema.nullable().optional(),
     /* El tope no es un limite del negocio sino de la peticion: una cabecera
        con decenas de miles de renglones es un problema de disponibilidad
        (A.8.6), no una factura. */
@@ -189,12 +216,36 @@ export const crearComprobanteBody = z
  */
 export const actualizarComprobanteBody = z
   .object({
-    idArchivo: uuidSchema.nullable(),
+    idArchivo: uuidSchema.nullable().optional(),
+    estado: estadoComprobante.optional(),
+    fechaVencimiento: z.string().date('debe ser una fecha AAAA-MM-DD').nullable().optional(),
+    idCuenta: uuidSchema.nullable().optional(),
+    idCaja: uuidSchema.nullable().optional(),
     /** Testigo de concurrencia. Si llega viejo, 409. */
     fechaActualizacion: z
       .string()
       .datetime({ offset: true, message: 'debe ser una fecha ISO-8601 con zona' })
       .optional(),
+  })
+  .strict()
+  .refine(
+    (d) =>
+      d.idArchivo !== undefined ||
+      d.estado !== undefined ||
+      d.fechaVencimiento !== undefined ||
+      d.idCuenta !== undefined ||
+      d.idCaja !== undefined,
+    { message: 'hay que enviar al menos un campo a modificar' },
+  );
+
+export const enviarComprobanteCorreoBody = z
+  .object({
+    /** Correo alternativo cuando el partner no tiene contacto cargado o se desea enviar a otro. */
+    email: z.string().trim().email('debe ser un correo valido').max(254).optional(),
+    /** Nota opcional que se agrega al cuerpo del correo. */
+    mensaje: z.string().trim().max(1000).optional(),
+    /** Si es true y el comprobante esta en borrador/nuevo, pasa a estado `enviado`. */
+    marcarComoEnviado: z.boolean().default(true),
   })
   .strict();
 
@@ -202,4 +253,5 @@ export type ListarComprobantesQuery = z.infer<typeof listarComprobantesQuery>;
 export type ComprobanteIdParams = z.infer<typeof comprobanteIdParams>;
 export type CrearComprobanteBody = z.infer<typeof crearComprobanteBody>;
 export type ActualizarComprobanteBody = z.infer<typeof actualizarComprobanteBody>;
+export type EnviarComprobanteCorreoBody = z.infer<typeof enviarComprobanteCorreoBody>;
 export type RenglonEntrada = z.infer<typeof renglonComprobante>;

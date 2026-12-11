@@ -41,6 +41,7 @@ export const configuracionComprobantesService = {
       letraFija?: boolean | undefined;
       puntoVentaPorOmision?: string | null | undefined;
       porcentajeIvaPorOmision?: number | null | undefined;
+      plazoVencimientoDias?: number | null | undefined;
       loNumeraElSistema?: boolean | undefined;
       fechaActualizacion?: string | undefined;
     },

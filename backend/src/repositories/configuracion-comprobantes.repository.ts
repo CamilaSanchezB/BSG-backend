@@ -23,6 +23,7 @@ export interface TipoComprobante {
   letraFija: boolean;
   puntoVentaPorOmision: string | null;
   porcentajeIvaPorOmision: number | null;
+  plazoVencimientoDias: number | null;
   loNumeraElSistema: boolean;
   /** `suma` | `resta` | `neutro`: que le hace al saldo del partner. */
   signo: string;
@@ -62,6 +63,7 @@ interface FilaTipo {
   letra_fija: boolean;
   punto_venta_por_omision: string | null;
   porcentaje_iva_por_omision: string | null;
+  plazo_vencimiento_dias: number | null;
   lo_numera_el_sistema: boolean;
   signo: string;
   fecha_actualizacion: Date;
@@ -90,6 +92,7 @@ const SELECT_TIPO = `
               t.letra_fija,
               t.punto_venta_por_omision,
               t.porcentaje_iva_por_omision,
+              t.plazo_vencimiento_dias,
               t.lo_numera_el_sistema,
               t.signo::text AS signo,
               date_trunc('milliseconds', t.fecha_actualizacion) AS fecha_actualizacion`;
@@ -130,6 +133,8 @@ function mapearTipo(f: FilaTipo): TipoComprobante {
     puntoVentaPorOmision: f.punto_venta_por_omision,
     porcentajeIvaPorOmision:
       f.porcentaje_iva_por_omision === null ? null : Number(f.porcentaje_iva_por_omision),
+    plazoVencimientoDias:
+      f.plazo_vencimiento_dias === null ? null : Number(f.plazo_vencimiento_dias),
     loNumeraElSistema: f.lo_numera_el_sistema,
     signo: f.signo,
     fechaActualizacion: f.fecha_actualizacion.toISOString(),
@@ -186,6 +191,7 @@ export const configuracionComprobantesRepository = {
       letraFija?: boolean | undefined;
       puntoVentaPorOmision?: string | null | undefined;
       porcentajeIvaPorOmision?: number | null | undefined;
+      plazoVencimientoDias?: number | null | undefined;
       loNumeraElSistema?: boolean | undefined;
       fechaActualizacionEsperada?: string | undefined;
     },
@@ -193,6 +199,7 @@ export const configuracionComprobantesRepository = {
     const tocaLetra = cambios.letraPorOmision !== undefined;
     const tocaPuntoVenta = cambios.puntoVentaPorOmision !== undefined;
     const tocaIva = cambios.porcentajeIvaPorOmision !== undefined;
+    const tocaPlazo = cambios.plazoVencimientoDias !== undefined;
 
     const { rowCount } = await query(
       `UPDATE tipos_comprobantes
@@ -208,6 +215,9 @@ export const configuracionComprobantesRepository = {
               porcentaje_iva_por_omision = CASE WHEN $8::boolean
                                                 THEN $9::numeric
                                                 ELSE porcentaje_iva_por_omision END,
+              plazo_vencimiento_dias = CASE WHEN $13::boolean
+                                            THEN $14::integer
+                                            ELSE plazo_vencimiento_dias END,
               lo_numera_el_sistema = coalesce($10, lo_numera_el_sistema)
         WHERE tipo::text = $1
           AND ($11::timestamptz IS NULL
@@ -226,6 +236,8 @@ export const configuracionComprobantesRepository = {
         cambios.loNumeraElSistema ?? null,
         cambios.fechaActualizacionEsperada ?? null,
         cambios.descripcion ?? null,
+        tocaPlazo,
+        tocaPlazo ? cambios.plazoVencimientoDias : null,
       ],
     );
     return (rowCount ?? 0) > 0;

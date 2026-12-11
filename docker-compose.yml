@@ -64,6 +64,13 @@ services:
       - ./db/migraciones/014-areas-tickets.sql:/docker-entrypoint-initdb.d/12-migracion-014.sql:ro
       - ./db/migraciones/015-contrasenas-y-superusuario.sql:/docker-entrypoint-initdb.d/13-migracion-015.sql:ro
       - ./db/migraciones/016-partners-tipos-dinamicos-y-facturacion.sql:/docker-entrypoint-initdb.d/14-migracion-016.sql:ro
+      - ./db/migraciones/017-modulo-cuentas-y-gastos.sql:/docker-entrypoint-initdb.d/15-migracion-017.sql:ro
+      - ./db/migraciones/018-moneda-comprobantes-y-tipo-cambio.sql:/docker-entrypoint-initdb.d/16-migracion-018.sql:ro
+      - ./db/migraciones/019-vencimiento-y-estado-comprobantes.sql:/docker-entrypoint-initdb.d/17-migracion-019.sql:ro
+      - ./db/migraciones/020-comprobantes-cuenta-y-caja-imputacion.sql:/docker-entrypoint-initdb.d/18-migracion-020.sql:ro
+      - ./db/migraciones/021-modulo-activos.sql:/docker-entrypoint-initdb.d/19-migracion-021.sql:ro
+      - ./db/migraciones/022-activos-adjuntos-compra.sql:/docker-entrypoint-initdb.d/20-migracion-022.sql:ro
+      - ./db/migraciones/023-tickets-tipo-incidencia.sql:/docker-entrypoint-initdb.d/21-migracion-023.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-basalto} -d basalto"]
       interval: 10s

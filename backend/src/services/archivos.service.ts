@@ -25,6 +25,7 @@ import {
   borrar,
   guardarPendiente,
   moverADefinitiva,
+  rutaRelativaActivo,
   rutaRelativaDefinitiva,
 } from '../config/almacenamiento.js';
 import {
@@ -236,6 +237,60 @@ export const archivosService = {
         idArchivo: p.idArchivo,
         ...(args.idDetalle ? { idDetalle: args.idDetalle } : { idTicket: args.idTicket }),
       });
+    }
+  },
+
+  /**
+   * Valida propiedad y disponibilidad de archivos pendientes y los mueve a su
+   * carpeta definitiva dentro del modulo de activos (sin crear vinculo de ticket).
+   */
+  async prepararParaActivo(
+    cliente: PoolClient,
+    args: {
+      actor: UsuarioAutenticado;
+      idArchivos: string[];
+      carpeta: 'activos' | 'imputaciones' | 'mantenimientos' | 'logos-qr';
+      idEntidad: string;
+    },
+  ): Promise<void> {
+    if (args.idArchivos.length === 0) return;
+
+    if (args.idArchivos.length > MAX_ADJUNTOS_POR_LLAMADA) {
+      throw new BadRequestError(
+        `No se pueden adjuntar mas de ${MAX_ADJUNTOS_POR_LLAMADA} archivos por vez`,
+        [{ campo: 'idArchivos', codigo: 'max_valor', problema: 'demasiados archivos', maximo: MAX_ADJUNTOS_POR_LLAMADA }],
+      );
+    }
+
+    const unicos = new Set(args.idArchivos);
+    if (unicos.size !== args.idArchivos.length) {
+      throw new BadRequestError('Hay archivos repetidos en la lista', [
+        { campo: 'idArchivos', codigo: 'invalido', problema: 'identificadores repetidos' },
+      ]);
+    }
+
+    const pendientes = await archivosRepository.pendientesDe(
+      cliente,
+      args.actor.idUsuario,
+      args.idArchivos,
+    );
+
+    if (pendientes.length !== args.idArchivos.length) {
+      throw new BadRequestError(
+        'Alguno de los archivos no existe, no es tuyo o ya esta adjuntado',
+        [{ campo: 'idArchivos', codigo: 'invalido', problema: 'archivo no disponible' }],
+      );
+    }
+
+    for (const p of pendientes) {
+      const destino = rutaRelativaActivo({
+        carpeta: args.carpeta,
+        idEntidad: args.idEntidad,
+        idArchivo: p.idArchivo,
+        extension: p.extension,
+      });
+      await moverADefinitiva(p.ruta, destino);
+      await archivosRepository.actualizarRuta(cliente, p.idArchivo, destino);
     }
   },
 

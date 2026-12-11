@@ -37,8 +37,13 @@ export const ticketsController = {
     const resultado = await ticketsService.listar(usuarioDe(req), {
       pagina: q.pagina,
       porPagina: q.porPagina,
+      busqueda: q.busqueda,
       estado: q.estado,
+      prioridad: q.prioridad,
       idCliente: q.idCliente,
+      idAgente: q.idAgente,
+      idArea: q.idArea,
+      tipoIncidencia: q.tipoIncidencia,
     });
 
     res.status(200).json(resultado);
@@ -62,6 +67,8 @@ export const ticketsController = {
         descripcion: body.descripcion,
         prioridad: body.prioridad,
         idCliente: body.idCliente,
+        idUsuarioCliente: body.idUsuarioCliente,
+        tipoIncidencia: body.tipoIncidencia,
         idArea: body.idArea,
         idArchivos: body.idArchivos,
       },
@@ -86,6 +93,8 @@ export const ticketsController = {
         prioridad: body.prioridad,
         idAgente: body.idAgente,
         idArea: body.idArea,
+        idUsuarioCliente: body.idUsuarioCliente,
+        tipoIncidencia: body.tipoIncidencia,
         fechaActualizacion: body.fechaActualizacion,
       },
       { ip: req.ip, requestId: req.requestId },

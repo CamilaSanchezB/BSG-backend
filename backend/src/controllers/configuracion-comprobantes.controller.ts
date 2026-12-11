@@ -35,6 +35,7 @@ export const configuracionComprobantesController = {
           letraFija: body.letraFija,
           puntoVentaPorOmision: body.puntoVentaPorOmision,
           porcentajeIvaPorOmision: body.porcentajeIvaPorOmision,
+          plazoVencimientoDias: body.plazoVencimientoDias,
           loNumeraElSistema: body.loNumeraElSistema,
           fechaActualizacion: body.fechaActualizacion,
         },

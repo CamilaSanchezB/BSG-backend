@@ -87,6 +87,21 @@ export function rutaRelativaDefinitiva(args: {
   );
 }
 
+/** Ruta definitiva para fotos/adjuntos de activos y logos QR de partners. */
+export function rutaRelativaActivo(args: {
+  carpeta: 'activos' | 'imputaciones' | 'mantenimientos' | 'logos-qr';
+  idEntidad: string;
+  idArchivo: string;
+  extension: string;
+}): string {
+  return path.posix.join(
+    'activos',
+    args.carpeta,
+    sanitizarSegmento(args.idEntidad),
+    `${args.idArchivo}.${args.extension}`,
+  );
+}
+
 /**
  * Resuelve una ruta relativa a absoluta y COMPRUEBA que quede dentro de la
  * raiz.

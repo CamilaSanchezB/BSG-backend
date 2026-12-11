@@ -8,6 +8,7 @@ import {
   type DetalleTicket,
   type TicketDetalle,
   type TicketListado,
+  type TipoIncidenciaTicket,
 } from '../repositories/tickets.repository.js';
 import {
   BadRequestError,
@@ -59,8 +60,13 @@ export interface TicketDetalleConAcciones extends TicketDetalle {
 export interface ListarTicketsEntrada {
   pagina: number;
   porPagina: number;
+  busqueda?: string | undefined;
   estado?: string | undefined;
+  prioridad?: string | undefined;
   idCliente?: string | undefined;
+  idAgente?: string | undefined;
+  idArea?: string | undefined;
+  tipoIncidencia?: TipoIncidenciaTicket | undefined;
 }
 
 export interface ListarTicketsSalida {
@@ -74,6 +80,10 @@ export interface CrearTicketEntrada {
   prioridad: 'baja' | 'media' | 'alta' | 'critica';
   /** Solo lo envian los agentes internos; el usuario de cliente lo hereda. */
   idCliente?: string | undefined;
+  /** Dueno del ticket (usuario cliente del partner); opcional para agentes. */
+  idUsuarioCliente?: string | null | undefined;
+  /** Software o hardware. Si es hardware impacta en el activo imputado al dueno. */
+  tipoIncidencia?: TipoIncidenciaTicket | null | undefined;
   /** Area opcional. Si un usuario de cliente la omite, toma su area predeterminada. */
   idArea?: string | null | undefined;
   idArchivos: string[];
@@ -84,6 +94,8 @@ export interface ActualizarTicketEntrada {
   prioridad?: 'baja' | 'media' | 'alta' | 'critica' | undefined;
   idAgente?: string | null | undefined;
   idArea?: string | null | undefined;
+  idUsuarioCliente?: string | null | undefined;
+  tipoIncidencia?: TipoIncidenciaTicket | null | undefined;
   fechaActualizacion?: string | undefined;
 }
 
@@ -120,8 +132,13 @@ export const ticketsService = {
     const { total, items } = await ticketsRepository.listar({
       partnersHabilitados: usuario.partnersHabilitados,
       usuariosClienteHabilitados: alcanceUsuarioCliente(usuario),
+      busqueda: entrada.busqueda,
       estado: entrada.estado,
+      prioridad: entrada.prioridad,
       idCliente: entrada.idCliente,
+      idAgente: entrada.idAgente,
+      idArea: entrada.idArea,
+      tipoIncidencia: entrada.tipoIncidencia,
       limite: entrada.porPagina,
       desplazamiento: (entrada.pagina - 1) * entrada.porPagina,
     });
@@ -192,12 +209,26 @@ export const ticketsService = {
     /* Fila de usuarios_clientes que se guarda como solicitante del ticket.
        Null para agentes internos: ellos no son usuarios de cliente. */
     let idUsuarioCliente: string | null = null;
+    let idUsuarioDueno: string | null = null;
 
     if (esInterno) {
       if (!entrada.idCliente) {
         throw new BadRequestError('Un agente debe indicar el cliente del ticket');
       }
       idCliente = entrada.idCliente;
+      if (entrada.idUsuarioCliente) {
+        const vinculoValido = await ticketsRepository.usuarioClienteDePartner(
+          entrada.idUsuarioCliente,
+          idCliente,
+        );
+        if (!vinculoValido) {
+          throw new BadRequestError(
+            'El usuario dueño del ticket no existe o no pertenece al cliente indicado',
+          );
+        }
+        idUsuarioCliente = entrada.idUsuarioCliente;
+        idUsuarioDueno = vinculoValido.idUsuario;
+      }
     } else {
       const vinculo = usuario.vinculosCliente[0];
       if (!vinculo) {
@@ -219,6 +250,7 @@ export const ticketsService = {
       }
       idCliente = propio;
       idUsuarioCliente = vinculo.idUsuarioCliente;
+      idUsuarioDueno = usuario.idUsuario;
     }
 
     const idEstado = await ticketsRepository.idEstadoPorCodigo(ESTADO_INICIAL);
@@ -248,6 +280,8 @@ export const ticketsService = {
       idArea = usuario.areaPredeterminada.idArea;
     }
 
+    const tipoIncidencia = entrada.tipoIncidencia ?? null;
+
     /* Todo en una transaccion: si el vinculo de los adjuntos falla, el ticket
        no queda creado. Al reves habria tickets a los que el usuario cree
        haberle adjuntado algo. */
@@ -260,6 +294,7 @@ export const ticketsService = {
              mismo partner del ticket; por eso ambos salen del mismo vinculo. */
           idUsuarioCliente,
           idArea,
+          tipoIncidencia,
           titulo: entrada.titulo,
           descripcion: entrada.descripcion,
           prioridad: entrada.prioridad,
@@ -274,6 +309,21 @@ export const ticketsService = {
         codigoCliente,
         idCliente,
       });
+
+      if (tipoIncidencia === 'hardware' && idUsuarioDueno !== null) {
+        await ticketsRepository.impactarActivoDeHardware(
+          {
+            idTicket: nuevo.idTicket,
+            numero: nuevo.numero,
+            titulo: entrada.titulo,
+            descripcion: entrada.descripcion,
+            prioridad: entrada.prioridad,
+            idUsuarioDueno,
+            registradoPor: usuario.idUsuario,
+          },
+          cliente,
+        );
+      }
 
       return nuevo;
     });
@@ -320,12 +370,14 @@ export const ticketsService = {
     );
     if (!actual) throw new NotFoundError('Ticket no encontrado');
 
-    /* Prioridad, asignacion y area son gestion interna (A.5.15, menor privilegio). */
+    /* Prioridad, asignacion, area, dueno y tipo son gestion interna (A.5.15, menor privilegio). */
     if (
       !esAgente &&
       (entrada.prioridad !== undefined ||
         entrada.idAgente !== undefined ||
-        entrada.idArea !== undefined)
+        entrada.idArea !== undefined ||
+        entrada.idUsuarioCliente !== undefined ||
+        entrada.tipoIncidencia !== undefined)
     ) {
       auditar({
         accion: 'permiso.denegado',
@@ -397,12 +449,32 @@ export const ticketsService = {
       await areasService.validarActiva(entrada.idArea, 'idArea');
     }
 
+    let idUsuarioDuenoFinal: string | null = actual.solicitante?.idUsuario ?? null;
+    if (entrada.idUsuarioCliente !== undefined) {
+      if (entrada.idUsuarioCliente === null) {
+        idUsuarioDuenoFinal = null;
+      } else {
+        const vinculoValido = await ticketsRepository.usuarioClienteDePartner(
+          entrada.idUsuarioCliente,
+          actual.idCliente,
+        );
+        if (!vinculoValido) {
+          throw new BadRequestError(
+            'El usuario dueño del ticket no existe o no pertenece al cliente del ticket',
+          );
+        }
+        idUsuarioDuenoFinal = vinculoValido.idUsuario;
+      }
+    }
+
     const aplicado = await ticketsRepository.actualizar(idTicket, {
       idEstadoTicket,
       estadoEsFinal,
       prioridad: entrada.prioridad,
       idAgente: entrada.idAgente,
       idArea: entrada.idArea,
+      idUsuarioCliente: entrada.idUsuarioCliente,
+      tipoIncidencia: entrada.tipoIncidencia,
       fechaActualizacionEsperada: entrada.fechaActualizacion,
     });
 
@@ -412,6 +484,20 @@ export const ticketsService = {
       throw new ConflictError(
         'El ticket fue modificado por otra persona. Recarga y volve a intentar.',
       );
+    }
+
+    const tipoFinal =
+      entrada.tipoIncidencia !== undefined ? entrada.tipoIncidencia : actual.tipoIncidencia;
+    if (tipoFinal === 'hardware' && idUsuarioDuenoFinal !== null && actual.activo === null) {
+      await ticketsRepository.impactarActivoDeHardware({
+        idTicket,
+        numero: actual.numero,
+        titulo: actual.titulo,
+        descripcion: actual.descripcion,
+        prioridad: entrada.prioridad ?? actual.prioridad,
+        idUsuarioDueno: idUsuarioDuenoFinal,
+        registradoPor: usuario.idUsuario,
+      });
     }
 
     auditar({

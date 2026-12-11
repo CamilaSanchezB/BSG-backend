@@ -18,6 +18,11 @@ import { closeDb, initDb } from './config/db.js';
 import { initAlmacenamiento } from './config/almacenamiento.js';
 import { archivosService } from './services/archivos.service.js';
 import { facturacionRecurrenteService } from './services/facturacion-recurrente.service.js';
+import {
+  debeSincronizarAlArranque,
+  msHastaProximaEjecucion,
+  tipoCambioSyncService,
+} from './services/tipo-cambio-sync.service.js';
 
 const TIEMPO_APAGADO_MS = 15_000;
 
@@ -66,6 +71,58 @@ function programarFacturacionRecurrente(): NodeJS.Timeout {
   return temporizador;
 }
 
+/**
+ * Carga la cotizacion del dolar oficial (DolarAPI) una vez por dia a las 08:00
+ * hora Argentina. Si el servidor arranca despues de las 08:00 y todavia no hay
+ * cotizacion cargada para hoy, la trae en el arranque sin pisar cargas previas.
+ */
+function programarSincronizacionDolar(): () => void {
+  if (!env.DOLAR_SYNC_ENABLED) {
+    logger.info('sincronizacion automatica del dolar oficial desactivada por configuracion');
+    return () => {};
+  }
+
+  let temporizador: NodeJS.Timeout | null = null;
+  let detenido = false;
+
+  const ejecutar = (): void => {
+    tipoCambioSyncService.sincronizarDolarOficialHoy({ forzar: false }).catch((err: unknown) => {
+      logger.warn({ err }, 'fallo la sincronizacion automatica del dolar oficial');
+    });
+  };
+
+  const agendarSiguiente = (): void => {
+    if (detenido) return;
+    const esperaMs = msHastaProximaEjecucion(new Date(), env.DOLAR_SYNC_HORA, env.DOLAR_SYNC_TZ);
+    logger.info(
+      {
+        horaObjetivo: `${String(env.DOLAR_SYNC_HORA).padStart(2, '0')}:00`,
+        zonaHoraria: env.DOLAR_SYNC_TZ,
+        proximaEjecucionEnMin: Math.round(esperaMs / 60_000),
+      },
+      'proxima sincronizacion del dolar oficial programada',
+    );
+    temporizador = setTimeout(() => {
+      ejecutar();
+      agendarSiguiente();
+    }, esperaMs);
+    temporizador.unref();
+  };
+
+  if (debeSincronizarAlArranque(new Date(), env.DOLAR_SYNC_HORA, env.DOLAR_SYNC_TZ)) {
+    ejecutar();
+  }
+  agendarSiguiente();
+
+  return () => {
+    detenido = true;
+    if (temporizador) {
+      clearTimeout(temporizador);
+      temporizador = null;
+    }
+  };
+}
+
 async function main(): Promise<void> {
   await initDb();
   await initAlmacenamiento();
@@ -100,6 +157,7 @@ async function main(): Promise<void> {
 
   const limpieza = programarLimpieza();
   const facturacionRecurrente = programarFacturacionRecurrente();
+  const detenerSincronizacionDolar = programarSincronizacionDolar();
 
   let apagando = false;
 
@@ -118,6 +176,7 @@ async function main(): Promise<void> {
 
     clearInterval(limpieza);
     clearInterval(facturacionRecurrente);
+    detenerSincronizacionDolar();
 
     try {
       await new Promise<void>((resolve, reject) => {

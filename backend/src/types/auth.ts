@@ -16,7 +16,13 @@ export type Modulo =
      adjunto de un ticket propio (lo necesita un usuario de cliente),
      `explorador` habilita navegar el arbol de archivos de todos los
      clientes, que es back office. Ver db/migraciones/005. */
-  | 'explorador';
+  | 'explorador'
+  /* Modulo financiero de cuentas, cajas (efectivo, banco, USD) e imputacion
+     de gastos y comprobantes. Solo back office. Ver db/migraciones/017. */
+  | 'cuentas'
+  /* Modulo de control de activos, QR personalizables, mantenimientos e
+     imputaciones. Ver db/migraciones/021. */
+  | 'activos';
 
 export type Accion = 'lectura' | 'escritura';
 

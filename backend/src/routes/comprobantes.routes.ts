@@ -18,6 +18,7 @@ import {
   actualizarComprobanteBody,
   comprobanteIdParams,
   crearComprobanteBody,
+  enviarComprobanteCorreoBody,
   listarComprobantesQuery,
 } from '../schemas/comprobantes.schema.js';
 
@@ -51,4 +52,11 @@ comprobantesRouter.patch(
   authorize('comprobantes', 'escritura'),
   validate({ params: comprobanteIdParams, body: actualizarComprobanteBody }),
   comprobantesController.actualizar,
+);
+
+comprobantesRouter.post(
+  '/:id/enviar-correo',
+  authorize('comprobantes', 'escritura'),
+  validate({ params: comprobanteIdParams, body: enviarComprobanteCorreoBody }),
+  comprobantesController.enviarCorreo,
 );
